@@ -587,18 +587,20 @@ mod tests {
 
     #[test]
     fn data_home_layout() {
+        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        let xdg = root.join("x").join("data");
+        let home = root.join("home").join("u");
+        let default = home.join(".local").join("share");
+
         assert_eq!(
-            data_home(Some("/x/data".into()), Some("/home/u".into())).unwrap(),
-            Path::new("/x/data")
+            data_home(Some(xdg.clone().into()), Some(home.clone().into())).unwrap(),
+            xdg
         );
         assert_eq!(
-            data_home(Some("relative".into()), Some("/home/u".into())).unwrap(),
-            Path::new("/home/u/.local/share")
+            data_home(Some("relative".into()), Some(home.clone().into())).unwrap(),
+            default
         );
-        assert_eq!(
-            data_home(None, Some("/home/u".into())).unwrap(),
-            Path::new("/home/u/.local/share")
-        );
+        assert_eq!(data_home(None, Some(home.into())).unwrap(), default);
         assert!(data_home(None, None).is_err());
     }
 
