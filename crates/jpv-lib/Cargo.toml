@@ -1,6 +1,5 @@
 [package]
 name = "jpv-lib"
-version = "0.1.1"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2021"
 rust-version = "1.95"
@@ -11,6 +10,7 @@ repository = "https://github.com/udoprog/jpv"
 license = "MIT OR Apache-2.0"
 keywords = ["dictionary"]
 categories = ["development-tools"]
+publish = false
 
 [dependencies]
 anyhow = "1.0.75"
