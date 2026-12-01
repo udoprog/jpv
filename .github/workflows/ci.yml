@@ -12,6 +12,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
 jobs:
   msrv:
     runs-on: ${{matrix.os}}
@@ -43,7 +47,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
-    - run: cargo clippy --workspace -- -D warnings
+    - run: cargo clippy --workspace
 
   web:
     runs-on: ubuntu-latest
@@ -55,7 +59,7 @@ jobs:
         components: clippy
     - uses: udoprog/actions@trug
     - run: trug build --release
-    - run: cargo clippy -p web --target wasm32-unknown-unknown -- -D warnings
+    - run: cargo clippy -p web --target wasm32-unknown-unknown
 
   rustfmt:
     runs-on: ubuntu-latest
