@@ -27,7 +27,7 @@ pub(crate) fn phrasebook() -> Phrasebook {
     Phrasebook::builder()
         .languages(LANGUAGES.iter().copied())
         .catalog(&L10N)
-        .catalog(&sockel::phrasebookcatalog01::L10N)
+        .catalog(&sockel::l10n::CATALOG)
         .build()
 }
 
@@ -222,8 +222,8 @@ mod tests {
 
     #[test]
     fn catalog() {
-        check::all(&L10N, &[&sockel::phrasebookcatalog01::L10N]).unwrap();
-        assert!(phrasebook().has_catalog(&sockel::phrasebookcatalog01::L10N));
+        check::all(&L10N, &[&sockel::l10n::CATALOG]).unwrap();
+        assert!(phrasebook().has_catalog(&sockel::l10n::CATALOG));
     }
 
     #[test]
@@ -233,7 +233,7 @@ mod tests {
             &L10N,
             Lang::EN_US,
             asked.iter().map(String::as_str),
-            &[&sockel::phrasebookcatalog01::L10N],
+            &[&sockel::l10n::CATALOG],
         )
         .unwrap();
     }

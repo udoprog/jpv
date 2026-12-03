@@ -12,11 +12,8 @@ use yew_router::prelude::*;
 
 use self::components as c;
 
-mod class {
-    include!(concat!(env!("OUT_DIR"), "/classes.rs"));
-}
-
-const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
+#[path = "style.rs"]
+mod class;
 
 #[derive(Debug, Clone, Copy, PartialEq, Routable)]
 enum Route {
@@ -157,7 +154,6 @@ fn Root() -> Html {
                 <ContextProvider<l10n::GlossLang> context={gloss}>
                     <ContextProvider<sockel::IconSet> context={(*icons).clone()}>
                         <sockel::OverlayHost>
-                            <sockel::Styles css={STYLESHEET} />
                             <sockel::DataTips />
                             <App />
                         </sockel::OverlayHost>

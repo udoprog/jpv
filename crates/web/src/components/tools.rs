@@ -25,8 +25,11 @@ pub(super) fn tag(
     help: impl Into<AttrValue>,
     onclick: Callback<MouseEvent>,
 ) -> Html {
-    let class = sockel::pill(sockel::Tone::Success, true, true);
-    html!(<button type="button" {class} data-tip={help.into()} {onclick}>{text.into()}</button>)
+    html! {
+        <sockel::Pill tone={sockel::Tone::Success} plain=true tip={help.into()} {onclick}>
+            {text.into()}
+        </sockel::Pill>
+    }
 }
 
 /// Tags in a row of their own, set apart from the text before them.

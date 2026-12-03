@@ -82,13 +82,13 @@ pub(crate) fn Tasks(props: &TasksProps) -> Html {
     });
 
     let cancelled = props.cancelled.iter().map(|task| {
-        let onclose = props.ondismiss.reform({
+        let on_dismiss = props.ondismiss.reform({
             let id = task.id.clone();
             move |_| id.clone()
         });
 
         html! {
-            <sockel::Notice tone={sockel::Tone::Warning} {onclose}>
+            <sockel::Notice tone={sockel::Tone::Warning} {on_dismiss}>
                 {phrases.msg("task-cancelled", &args!(task = task.name.as_str()))}
             </sockel::Notice>
         }

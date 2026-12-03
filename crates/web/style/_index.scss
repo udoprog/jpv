@@ -1,5 +1,5 @@
 @use "sockel" as p;
-@import "_reset";
+@use "reset";
 
 // The colours sockel reads (everything else derives from them) and jpv's
 // own: headings a step stronger than the text, the analyzed span, and the
