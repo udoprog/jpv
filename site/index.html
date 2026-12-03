@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>jpv: an offline Japanese dictionary</title>
-<meta name="description" content="An offline Japanese dictionary built on JMdict and Kanjidic, with a local web interface, conjugation analysis, wildcard search and clipboard capture.">
+<meta name="description" content="An offline Japanese dictionary built on JMdict and Kanjidic. Runs locally in your browser with conjugation analysis, kanji lookup, wildcard search, and clipboard capture.">
 <link rel="icon" href="https://github.com/udoprog/jpv/blob/main/gfx/logo.png?raw=true">
 <style>
 :root {
@@ -58,33 +58,33 @@
     <img class="logo" src="https://github.com/udoprog/jpv/blob/main/gfx/logo.png?raw=true" alt="" width="72" height="72">
     <h1 class="title">jpv</h1>
   </div>
-  <p class="lead">A fast Japanese dictionary that runs on your own machine. jpv builds a local database from JMdict and Kanjidic and serves it through a browser interface, so lookups work offline and stay private.</p>
+  <p class="lead">A Japanese dictionary that runs locally on your own machine. jpv downloads the JMdict and Kanjidic dictionaries into a local index and opens a web interface in your browser, so lookups work offline and stay on your computer.</p>
 
   <ul class="features">
-    <li>Search in Japanese or English, with wildcards.</li>
-    <li>Paste a conjugated word and jpv works out its dictionary form and how it was inflected.</li>
-    <li>Kanji details: readings, meanings and stroke counts.</li>
-    <li>Clipboard capture, including OCR of screenshots through tesseract, and a GNOME extension to feed it.</li>
-    <li>Fully offline once the dictionary is built, and quick to start: the database is memory mapped.</li>
+    <li>Search in Japanese (kanji, kana, or romaji) or English, with wildcards.</li>
+    <li>Paste a conjugated word and jpv finds its dictionary form and breaks down how it was conjugated.</li>
+    <li>Kanji details: readings, meanings, stroke counts, and radicals.</li>
+    <li>Clipboard capture looks up copied text and reads Japanese from screenshots with Tesseract (OCR), with a GNOME extension and a KDE Plasma widget to control it on Linux.</li>
+    <li>Works fully offline once the dictionary is built, and starts quickly from the prebuilt local index.</li>
     <li>Light and dark themes, and an interface in English or Japanese.</li>
   </ul>
 
   <div class="shots">
     <figure class="shot">
       <img class="shot-img" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-english.png?raw=true" alt="Searching for English text" loading="lazy">
-      <figcaption class="shot-caption">Search Japanese words and phrases, or the English glossary.</figcaption>
+      <figcaption class="shot-caption">Search Japanese words and phrases, or look up words by English meaning.</figcaption>
     </figure>
     <figure class="shot">
       <img class="shot-img" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-conjugate.png?raw=true" alt="Conjugation analysis" loading="lazy">
-      <figcaption class="shot-caption">Conjugation analysis.</figcaption>
+      <figcaption class="shot-caption">Conjugation analysis: trace a conjugated word back to its dictionary form.</figcaption>
     </figure>
     <figure class="shot">
-      <img class="shot-img" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-ocr.png?raw=true" alt="Image recognition through the clipboard" loading="lazy">
-      <figcaption class="shot-caption">Image recognition through the clipboard.</figcaption>
+      <img class="shot-img" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-ocr.png?raw=true" alt="Reading Japanese text from a copied screenshot" loading="lazy">
+      <figcaption class="shot-caption">Read Japanese text from copied screenshots via the clipboard.</figcaption>
     </figure>
     <figure class="shot">
       <img class="shot-img" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-wildcard.png?raw=true" alt="Wildcard searching" loading="lazy">
-      <figcaption class="shot-caption">Wildcard searching.</figcaption>
+      <figcaption class="shot-caption">Use wildcards to match partial words or readings.</figcaption>
     </figure>
   </div>
 
@@ -93,12 +93,12 @@
     <pre class="cmd" id="cmd">curl -fsSL https://udoprog.github.io/jpv/install.sh | sh</pre>
     <button class="copy" id="copy" type="button">Copy</button>
   </div>
-  <p class="note">Installs the latest prebuilt <code>jpv</code> into <code>~/.local/bin</code> on Linux (x86_64) and macOS (Apple silicon). Set <code>JPV_INSTALL_DIR</code> to install elsewhere, or <code>JPV_VERSION</code> to a release tag to pin one. These portable builds use OCR when tesseract and its Japanese language data are installed.</p>
-  <p class="note"><strong>Fedora:</strong> the RPM from the releases includes OCR, the desktop entry and GNOME integration. <strong>Windows:</strong> use the MSI from the releases.</p>
+  <p class="note">Installs the latest prebuilt <code>jpv</code> binary into <code>~/.local/bin</code> on Linux (x86_64) and macOS (Apple silicon). Set <code>JPV_INSTALL_DIR</code> to choose another folder, or set <code>JPV_VERSION</code> to a specific release tag. Screenshot text recognition (OCR) works automatically when Tesseract and its Japanese language data are installed.</p>
+  <p class="note"><strong>Linux desktops:</strong> run <code>jpv install</code> to add the app launcher, GNOME extension, and KDE Plasma widget for your user. <strong>Fedora:</strong> the RPM package on the releases page includes these along with OCR support. <strong>Windows:</strong> use the MSI installer on the releases page.</p>
 
   <h2 class="heading">Get started</h2>
-  <pre class="steps">jpv build                  # download and build the dictionary (once)
-jpv service --background   # run the dictionary service in the background</pre>
+  <pre class="steps">jpv build     # download the dictionaries and build the index (once)
+jpv service   # start the local service and open it in your browser</pre>
 
   <h2 class="heading">Links</h2>
   <ul class="links">

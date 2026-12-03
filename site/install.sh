@@ -3,13 +3,14 @@
 #
 #   curl -fsSL https://udoprog.github.io/jpv/install.sh | sh
 #
-# JPV_VERSION pins a release by tag (e.g. `nightly` or a dated tag) instead of
+# JPV_VERSION pins a specific release tag (e.g. `0.1.2` or `nightly`) instead of
 # the latest. If the latest release has no archive for this machine, the
 # `nightly` release is used instead.
 #
-# The portable archives load tesseract at runtime, so OCR works when tesseract
-# and its Japanese language data are installed. Windows is not supported by
-# this script; use the MSI from the releases.
+# The portable archives load Tesseract at runtime, so screenshot text
+# recognition (OCR) works when Tesseract and its Japanese language data are
+# installed. Windows is not supported by this script; use the MSI installer from
+# the releases page.
 
 set -eu
 
@@ -33,7 +34,7 @@ detect_platform() {
     case "$os" in
     Linux) os=linux ;;
     Darwin) os=macos ;;
-    MINGW* | MSYS* | CYGWIN*) die "this script does not support Windows; use the MSI from https://github.com/$repo/releases" ;;
+    MINGW* | MSYS* | CYGWIN*) die "this script does not support Windows; use the Windows MSI installer from https://github.com/$repo/releases" ;;
     *) die "no prebuilt jpv for $machine-$os" ;;
     esac
 
@@ -46,7 +47,7 @@ detect_platform() {
     # The platforms releases are built for.
     case "$arch-$os" in
     x86_64-linux | aarch64-macos) ;;
-    *) die "no prebuilt jpv for $arch-$os; see https://github.com/$repo#building-and-installing" ;;
+    *) die "no prebuilt jpv for $arch-$os; see https://github.com/$repo#building-from-source" ;;
     esac
 
     printf '%s\n' "$arch-$os"
@@ -125,6 +126,6 @@ case ":$PATH:" in
 esac
 
 say "next steps:"
-say "  jpv build                  # download and build the dictionary (once)"
-say "  jpv service --background   # run the dictionary service in the background"
-say "For OCR, install tesseract with its Japanese language data (jpn)."
+say "  jpv build     # download the dictionaries and build the index (once)"
+say "  jpv service   # start the local service and open it in your browser"
+say "For screenshot text recognition (OCR), install Tesseract with its Japanese language data (jpn)."

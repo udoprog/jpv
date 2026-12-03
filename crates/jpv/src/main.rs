@@ -6,46 +6,48 @@
 //! <img height="128" width="128" alt="Japanese Dictionary by John-John Tedro" src="https://github.com/udoprog/jpv/blob/main/gfx/logo.png?raw=true" />
 //! </a>
 //!
-//! A fast Japanese dictionary that runs on your own machine. jpv builds a local
-//! database from [JMdict] and [Kanjidic] and serves it through a browser
-//! interface, so lookups work offline and stay private.
+//! A Japanese dictionary that runs locally on your own machine. jpv downloads
+//! the [JMdict] and [Kanjidic] dictionaries into a local index and opens a web
+//! interface in your browser, so lookups work offline and stay on your
+//! computer.
 //!
-//! * Search in Japanese or English, with wildcards.
-//! * Paste a conjugated word and jpv works out its dictionary form and how it was
-//!   inflected.
-//! * Kanji details: readings, meanings and stroke counts.
-//! * Clipboard capture, including OCR of screenshots through [tesseract], with a
-//!   GNOME extension and a KDE Plasma widget to control it.
-//! * Fully offline once the dictionary is built, and quick to start: the database
-//!   is memory mapped.
+//! * Search in Japanese (kanji, kana, or romaji) or English, with wildcards.
+//! * Paste a conjugated word and jpv finds its dictionary form and breaks down
+//!   how it was conjugated.
+//! * Kanji details: readings, meanings, stroke counts, and radicals.
+//! * Clipboard capture looks up copied text and reads Japanese from screenshots
+//!   with [Tesseract] (OCR), with a GNOME extension and a KDE Plasma widget to
+//!   control it on Linux.
+//! * Works fully offline once the dictionary is built, and starts quickly from
+//!   the prebuilt local index.
 //! * Light and dark themes, and an interface in English or Japanese.
 //!
 //! <table>
 //! <tr>
 //! <td valign="top">
 //!   <img alt="Searching for English text" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-english.png?raw=true" />
-//!   <div style="font-size: 0.8em;">Search Japanese words and phrases, or the English glossary.</div>
+//!   <div style="font-size: 0.8em;">Search Japanese words and phrases, or look up words by English meaning.</div>
 //! </td>
 //! <td valign="top">
 //!   <img alt="Conjugation analysis" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-conjugate.png?raw=true" />
-//!   <div style="font-size: 0.8em;">Conjugation analysis.</div>
+//!   <div style="font-size: 0.8em;">Conjugation analysis: trace a conjugated word back to its dictionary form.</div>
 //! </td>
 //! </tr>
 //! <tr>
 //! <td valign="top">
-//!   <img alt="Image recognition through the clipboard" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-ocr.png?raw=true" />
-//!   <div style="font-size: 0.8em;">Image recognition through the clipboard.</div>
+//!   <img alt="Reading Japanese text from a copied screenshot" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-ocr.png?raw=true" />
+//!   <div style="font-size: 0.8em;">Read Japanese text from copied screenshots via the clipboard.</div>
 //! </td>
 //! <td valign="top">
 //!   <img alt="Wildcard searching" src="https://github.com/udoprog/jpv/blob/main/gfx/feature-wildcard.png?raw=true" />
-//!   <div style="font-size: 0.8em;">Wildcard searching.</div>
+//!   <div style="font-size: 0.8em;">Use wildcards to match partial words or readings.</div>
 //! </td>
 //! </tr>
 //! </table>
 //!
 //! [JMdict]: https://www.edrdg.org/jmdict/j_jmdict.html
 //! [Kanjidic]: https://www.edrdg.org/wiki/index.php/KANJIDIC_Project
-//! [tesseract]: https://github.com/tesseract-ocr/tesseract
+//! [Tesseract]: https://github.com/tesseract-ocr/tesseract
 //!
 //! <br>
 //!
@@ -57,11 +59,11 @@
 //! curl -fsSL https://udoprog.github.io/jpv/install.sh | sh
 //! ```
 //!
-//! This installs the latest prebuilt `jpv` into `~/.local/bin`. Set
-//! `JPV_INSTALL_DIR` to install elsewhere, or `JPV_VERSION` to a release tag to
-//! pin one. These portable builds use OCR when tesseract and its Japanese
-//! language data are installed. `jpv update` later replaces the binary with the
-//! latest release.
+//! This installs the latest prebuilt `jpv` binary into `~/.local/bin`. Set
+//! `JPV_INSTALL_DIR` to choose another folder, or set `JPV_VERSION` to a
+//! specific release tag. Screenshot text recognition (OCR) works automatically
+//! when Tesseract and its Japanese language data are installed. `jpv update`
+//! later replaces the binary with the latest release.
 //!
 //! On Linux, `jpv install` then adds a desktop entry, D-Bus activation, the
 //! GNOME extension and the KDE Plasma widget for your user, under
@@ -84,11 +86,14 @@
 //! jpv build
 //! ```
 //!
-//! Then start the dictionary service in the background:
+//! Then start the local dictionary service and open it in your browser:
 //!
 //! ```sh
-//! jpv service --background
+//! jpv service
 //! ```
+//!
+//! On Linux, after running `jpv install` (or installing the Fedora RPM), you
+//! can also run `jpv service --background` to launch it via D-Bus activation.
 //!
 //! ![Good morning!](https://github.com/udoprog/jpv/blob/main/gfx/splash.png?raw=true)
 //!
