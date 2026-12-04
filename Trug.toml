@@ -11,3 +11,5 @@ backend = "ws://127.0.0.1:44714/ws"
 [style]
 classes = "src/style.rs"
 prefix = "jpv-"
+# Set from sockel's Rust (`seam.rs`), which trug does not scan for a registry dependency.
+properties = ["--sockel-seam-at"]
