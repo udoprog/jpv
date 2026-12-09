@@ -64,7 +64,7 @@ tokio-dbus = { version = "0.2.4", optional = true }
 gio = { version = "0.22.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-winctx = "0.0.20"
+winctx = "0.0.21"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = { version = "0.31.15", optional = true }
