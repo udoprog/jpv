@@ -87,7 +87,7 @@ jobs:
       with: {name: build-frontend, path: crates/web/dist}
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
-    - run: sudo apt-get install --yes libglib2.0-dev
+    - run: sudo apt-get update && sudo apt-get install --yes libglib2.0-dev
       if: runner.os == 'Linux'
     - uses: udoprog/actions@kick
     - run: kick define --github-action
