@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use anyhow::{Context, Result};
+use because::Context;
 use slab::Slab;
 use tokio::sync::{mpsc, oneshot};
 
@@ -101,12 +101,12 @@ impl Tasks {
     }
 
     /// Drive task completion in general.
-    pub(crate) async fn wait(&mut self) -> Result<CompletedTask> {
+    pub(crate) async fn wait(&mut self) -> crate::background::Result<CompletedTask> {
         let (index, name, cancelled) = self
             .completion
             .recv()
             .await
-            .context("Unexpected task queue end")?;
+            .context(crate::background::Message::TaskQueueEnded)?;
 
         self.tasks.try_remove(index);
 

@@ -2,8 +2,8 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::pin::pin;
 
-use anyhow::{Context, Result};
 use async_fuse::Fuse;
+use because::Context;
 use clap::Parser;
 use lib::config::Config;
 use lib::data;
@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use tokio::signal::ctrl_c;
 use tokio::sync::Notify;
 
+use super::{Message, Result};
 use crate::background::Background;
 use crate::clipboard;
 use crate::dbus;
@@ -23,7 +24,7 @@ use crate::windows;
 use crate::Args;
 
 #[cfg(windows)]
-async fn shutdown_signal() -> Result<()> {
+async fn shutdown_signal() -> std::io::Result<()> {
     use tokio::signal::windows::ctrl_shutdown;
     let mut ctrl_shutdown = ctrl_shutdown()?;
     ctrl_shutdown.recv().await;
@@ -31,7 +32,7 @@ async fn shutdown_signal() -> Result<()> {
 }
 
 #[cfg(not(windows))]
-async fn shutdown_signal() -> Result<()> {
+async fn shutdown_signal() -> std::io::Result<()> {
     std::future::pending::<()>().await;
     Ok(())
 }
@@ -65,17 +66,16 @@ pub(crate) async fn run(
     system_events: system::SystemEvents,
     log: crate::log::Capture,
 ) -> Result<()> {
-    let addr: SocketAddr = service_args
-        .bind
-        .as_deref()
-        .unwrap_or(self::web::BIND)
-        .parse()?;
+    let bind = service_args.bind.as_deref().unwrap_or(self::web::BIND);
+    let addr: SocketAddr = bind
+        .parse()
+        .with_context(|| Message::ParsingBind(bind.to_owned()))?;
 
     let shutdown = Notify::new();
 
     let mut dbus = match dbus::setup(service_args)
         .await
-        .context("Setting up D-Bus")?
+        .context(Message::SettingUpDbus)?
     {
         system::Setup::Start(dbus) => dbus,
         system::Setup::Port(port) => {
@@ -93,7 +93,7 @@ pub(crate) async fn run(
         }
     };
 
-    let mut windows = match windows::setup()? {
+    let mut windows = match windows::setup().context(Message::SettingUpSystem)? {
         system::Setup::Start(windows) => windows,
         system::Setup::Port(port) => {
             tracing::info!("Listening on http://localhost:{port}");
@@ -110,13 +110,16 @@ pub(crate) async fn run(
         }
     };
 
-    let listener = TcpListener::bind(addr).await?;
-    let local_addr = listener.local_addr()?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .context(Message::Binding(addr))?;
+    let local_addr = listener.local_addr().context(Message::LocalAddress)?;
     let local_port = web::PORT.unwrap_or(local_addr.port());
 
     // SAFETY: we know this is only initialized once here exclusively.
-    let indexes = data::open_from_args(&args.index[..], &dirs)?;
-    let db = lib::database::Database::open(indexes, &config)?;
+    let indexes =
+        data::open_from_args(&args.index[..], &dirs).context(Message::OpeningDatabaseFiles)?;
+    let db = lib::database::Database::open(indexes, &config).context(Message::OpeningDatabase)?;
 
     let (channel, mut receiver) = tokio::sync::mpsc::unbounded_channel();
 
@@ -152,7 +155,8 @@ pub(crate) async fn run(
         system_events.clone(),
         tesseract,
         log,
-    )?;
+    )
+    .context(Message::StartingBackground)?;
 
     let mut windows = match &mut windows {
         Some(windows) => {
@@ -173,11 +177,10 @@ pub(crate) async fn run(
         system_events.clone(),
     )));
 
-    let mut server = pin!(web::setup(
-        listener,
-        background.clone(),
-        system_events.clone()
-    )?);
+    let mut server = pin!(
+        web::setup(listener, background.clone(), system_events.clone())
+            .context(Message::SettingUpWeb)?
+    );
     tracing::info!("Listening on http://{local_addr}");
 
     if !service_args.no_open {
@@ -197,7 +200,7 @@ pub(crate) async fn run(
             }
         }
 
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, std::io::Error>(())
     }));
 
     let mut needs_shutdown_signal = dbus.is_empty() && windows.is_empty();
@@ -205,11 +208,11 @@ pub(crate) async fn run(
     while needs_shutdown_signal || !dbus.is_empty() || !windows.is_empty() {
         tokio::select! {
             result = server.as_mut() => {
-                result?;
+                result.context(Message::RunningWeb)?;
                 tracing::info!("Server shut down");
             }
             result = dbus.as_pin_mut() => {
-                result?;
+                result.context(Message::RunningDbus)?;
                 tracing::info!("D-Bus integration shut down");
                 shutdown.notify_waiters();
             }
@@ -219,15 +222,15 @@ pub(crate) async fn run(
                 }
             }
             result = windows.as_pin_mut() => {
-                result?;
+                result.context(Message::RunningSystem)?;
                 tracing::info!("Windows integration shut down");
                 shutdown.notify_waiters();
             }
             Some(event) = receiver.recv() => {
-                background.handle_event(event, args, &mut tasks).await.context("Handling background event")?;
+                background.handle_event(event, args, &mut tasks).await.context(Message::HandlingBackgroundEvent)?;
             }
             result = tasks.wait() => {
-                let completed = result?;
+                let completed = result.context(Message::WaitingForTasks)?;
                 background.complete_task(completed);
             }
             _ = shutdown_signal.as_mut() => {

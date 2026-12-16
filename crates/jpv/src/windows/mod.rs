@@ -6,4 +6,4 @@ mod r#impl;
 #[path = "fake.rs"]
 mod r#impl;
 
-pub(crate) use self::r#impl::setup;
+pub(crate) use self::r#impl::{setup, Error};

@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 use std::net::SocketAddr;
 
-use anyhow::{bail, Result};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap};
 use axum::response::Response;
 use axum::Extension;
+use because::Context;
 use lib::api::{self, Request};
 use musli::mode::Binary;
 use musli::reader::SliceReader;
@@ -20,6 +20,7 @@ use tokio_stream::StreamExt;
 use tracing::{Instrument, Level};
 
 use super::origin::Origins;
+use super::Result;
 use crate::background::{Background, Install};
 use crate::system;
 
@@ -92,7 +93,10 @@ impl Server {
                     last_ping = Some(payload);
                     let data = payload.to_ne_bytes().into_iter().collect::<Vec<_>>();
                     tracing::trace!(data = ?&data[..], "Sending ping");
-                    self.socket.send(Message::Ping(data.into())).await?;
+                    self.socket
+                        .send(Message::Ping(data.into()))
+                        .await
+                        .context(super::Message::Sending)?;
                     ping_interval.reset();
                 }
                 event = receiver.recv() => {
@@ -121,7 +125,7 @@ impl Server {
                         break None;
                     };
 
-                    match message? {
+                    match message.context(super::Message::Receiving)? {
                         Message::Text(_) => break Some((CLOSE_PROTOCOL_ERROR, "unsupported message")),
                         Message::Binary(bytes) => {
                             let mut reader = SliceReader::new(&bytes);
@@ -136,7 +140,7 @@ impl Server {
                                 Err(error) => {
                                     tracing::warn!(?error, "Failed to handle request");
                                     self.body.clear();
-                                    Some(error.to_string())
+                                    Some(format!("{error:#}"))
                                 }
                             };
 
@@ -151,7 +155,10 @@ impl Server {
                             self.flush().await?;
                         },
                         Message::Ping(payload) => {
-                            self.socket.send(Message::Pong(payload)).await?;
+                            self.socket
+                                .send(Message::Pong(payload))
+                                .await
+                                .context(super::Message::Sending)?;
                             continue;
                         },
                         Message::Pong(data) => {
@@ -183,7 +190,8 @@ impl Server {
                     code,
                     reason: reason.into(),
                 })))
-                .await?;
+                .await
+                .context(super::Message::Sending)?;
         } else {
             tracing::trace!("Closing websocket");
         };
@@ -204,7 +212,7 @@ impl Server {
     where
         T: Encode<Binary>,
     {
-        musli::storage::to_writer(&mut self.output, &value)?;
+        musli::storage::to_writer(&mut self.output, &value).context(super::Message::Encoding)?;
         Ok(())
     }
 
@@ -212,7 +220,7 @@ impl Server {
     where
         T: Encode<Binary>,
     {
-        musli::storage::to_writer(&mut self.body, &value)?;
+        musli::storage::to_writer(&mut self.body, &value).context(super::Message::Encoding)?;
         Ok(())
     }
 
@@ -220,7 +228,8 @@ impl Server {
         const MAX_CAPACITY: usize = 1048576;
         self.socket
             .send(Message::Binary(self.output.as_slice().to_vec().into()))
-            .await?;
+            .await
+            .context(super::Message::Sending)?;
         self.output.clear();
         self.output.shrink_to(MAX_CAPACITY);
         Ok(())
@@ -268,7 +277,8 @@ impl Server {
 
         match request.kind {
             api::GetConfig::KIND => {
-                let api::GetConfig = musli::storage::decode(reader)?;
+                let api::GetConfig =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
                 let database = self.bg.database().await;
 
                 let missing_ocr = if self.bg.tesseract().is_none() {
@@ -279,34 +289,39 @@ impl Server {
 
                 let result = api::GetConfigResult {
                     config: self.bg.config().await,
-                    installed: database.installed()?,
+                    installed: database
+                        .installed()
+                        .context(super::Message::ReadingInstalled)?,
                     missing_ocr,
                 };
 
                 self.write_body(&result)?;
             }
             api::SearchRequest::KIND => {
-                let request = musli::storage::decode(reader)?;
+                let request = musli::storage::decode(reader).context(super::Message::Decoding)?;
                 let response = super::handle_search_request(&self.bg, request).await?;
                 self.write_body(&response)?;
             }
             api::AnalyzeRequest::KIND => {
-                let request = musli::storage::decode(reader)?;
+                let request = musli::storage::decode(reader).context(super::Message::Decoding)?;
                 let response = super::handle_analyze_request(&self.bg, request).await?;
                 self.write_body(&response)?;
             }
             api::InstallAllRequest::KIND => {
-                let api::InstallAllRequest = musli::storage::decode(reader)?;
+                let api::InstallAllRequest =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
                 self.bg.install(Install::default());
                 self.write_body(api::Empty)?;
             }
             api::CancelTaskRequest::KIND => {
-                let request: api::CancelTaskRequest = musli::storage::decode(reader)?;
+                let request: api::CancelTaskRequest =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
                 self.bg.cancel_task(request.id);
                 self.write_body(api::Empty)?;
             }
             api::UpdateConfigRequest::KIND => {
-                let request: api::UpdateConfigRequest = musli::storage::decode(reader)?;
+                let request: api::UpdateConfigRequest =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
 
                 if !request.update_indexes.is_empty() {
                     let install = Install {
@@ -319,7 +334,7 @@ impl Server {
 
                 let config = if let Some(config) = request.config {
                     let Some(config) = self.bg.update_config_from_web(config).await else {
-                        bail!("Failed to update configuration");
+                        return Err(super::Message::UpdatingConfiguration.into());
                     };
 
                     Some(config)
@@ -330,21 +345,23 @@ impl Server {
                 self.write_body(&api::UpdateConfigResponse { config })?;
             }
             api::GetKanji::KIND => {
-                let request: api::GetKanji = musli::storage::decode(reader)?;
+                let request: api::GetKanji =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
 
                 let Some(response) = super::handle_kanji(&self.bg, &request.kanji).await? else {
-                    bail!("No such kanji");
+                    return Err(super::Message::NoSuchKanji.into());
                 };
 
                 self.write_body(&response)?;
             }
             api::ListDirectory::KIND => {
-                let request: api::ListDirectory = musli::storage::decode(reader)?;
+                let request: api::ListDirectory =
+                    musli::storage::decode(reader).context(super::Message::Decoding)?;
 
                 let response = super::files::list_directory(request).await?;
                 self.write_body(&response)?;
             }
-            kind => bail!("Unsupported request kind {kind}"),
+            kind => return Err(super::Message::UnsupportedRequest(kind.to_owned()).into()),
         }
 
         Ok(())
@@ -354,7 +371,8 @@ impl Server {
         &mut self,
         reader: &mut SliceReader<'de>,
     ) -> Result<(api::ClientRequestEnvelope<'de>, Result<()>)> {
-        let request: api::ClientRequestEnvelope = musli::storage::decode(&mut *reader)?;
+        let request: api::ClientRequestEnvelope =
+            musli::storage::decode(&mut *reader).context(super::Message::Decoding)?;
         let result = self.handle_request(reader, &request).await;
         Ok((request, result))
     }
@@ -547,8 +565,8 @@ async fn handle_image(
     image: image::DynamicImage,
 ) -> Result<Option<api::OwnedClientEvent>> {
     let data = image.as_bytes();
-    let width = usize::try_from(image.width())?;
-    let height = usize::try_from(image.height())?;
+    let width = usize::try_from(image.width()).context(super::Message::ImageDimensions)?;
+    let height = usize::try_from(image.height()).context(super::Message::ImageDimensions)?;
     let bytes_per_pixel = usize::from(image.color().bytes_per_pixel());
 
     tracing::trace!(len = data.len(), width, height, bytes_per_pixel);

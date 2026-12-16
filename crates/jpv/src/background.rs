@@ -1,28 +1,133 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::str;
+use std::str::{self, Utf8Error};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use anyhow::{anyhow, bail, Context, Result};
+use because::Context;
 use flate2::read::GzDecoder;
 use lib::config::{Config, IndexFormat};
 use lib::database::{self, Database, Input};
 use lib::reporter::Reporter;
 use lib::token::Token;
 use lib::{api, data, Dirs};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, PersistError};
 use tokio::fs;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
+use tokio::task::JoinError;
 
 use crate::reporter::EventsReporter;
 use crate::system::{self, SystemEvents};
 use crate::tasks::{CompletedTask, TaskCompletion, TaskName, Tasks};
 use crate::Args;
+
+pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Error raised by the background service and the index builder.
+#[derive(because::Error)]
+pub(crate) struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+impl Error {
+    /// Log the error and each of its causes.
+    fn log(&self) {
+        tracing::error!("{self}");
+
+        let mut source = std::error::Error::source(self);
+
+        while let Some(error) = source {
+            tracing::error!("Caused by: {error}");
+            source = error.source();
+        }
+    }
+}
+
+#[derive(because::Message)]
+pub(crate) enum Message {
+    #[message("Opening database files")]
+    OpeningDatabaseFiles,
+    #[message("Opening the database")]
+    OpeningDatabase,
+    #[cfg(all(unix, feature = "dbus"))]
+    #[message("Failed to save the configuration")]
+    SavingConfiguration,
+    #[message("Saving configuration to disk")]
+    SavingConfigurationToDisk,
+    #[message("Serializing configuration")]
+    SerializingConfiguration,
+    #[message("Writing {0}")]
+    Writing(PathBuf),
+    #[message("Running blocking task")]
+    BlockingTask,
+    #[message("Re-building database")]
+    RebuildingDatabase,
+    #[message("Re-opening database")]
+    ReopeningDatabase,
+    #[message("Opening {0}")]
+    OpeningIndex(PathBuf),
+    #[message("Reading dictionary")]
+    ReadingDictionary,
+    #[message("Reading multilingual glosses")]
+    ReadingGlosses,
+    #[message("Decoding dictionary")]
+    DecodingDictionary,
+    #[message("Decoding multilingual glosses")]
+    DecodingGlosses,
+    #[message("Building `{0}`")]
+    BuildingIndex(String),
+    #[message("{0}")]
+    Path(PathBuf),
+    #[message("Task cancelled")]
+    Cancelled,
+    #[message("Reading {0}")]
+    Reading(PathBuf),
+    #[message("Url doesn't have a trailing component: {0}")]
+    UrlMissingName(String),
+    #[message("Downloading {url} to {path}")]
+    Downloading { url: String, path: PathBuf },
+    #[cfg(not(feature = "reqwest"))]
+    #[message("Downloading is not supported")]
+    DownloadingUnsupported,
+    #[cfg(feature = "reqwest")]
+    #[message("Building HTTP client")]
+    BuildingClient,
+    #[cfg(feature = "reqwest")]
+    #[message("Building request")]
+    BuildingRequest,
+    #[cfg(feature = "reqwest")]
+    #[message("Sending request")]
+    SendingRequest,
+    #[cfg(feature = "reqwest")]
+    #[message("Reading response")]
+    ReadingResponse,
+    #[message("Missing parent directory for {0}")]
+    MissingParent(PathBuf),
+    #[message("Creating {0}")]
+    Creating(PathBuf),
+    #[message("Unexpected task queue end")]
+    TaskQueueEnded,
+}
+
+#[derive(Debug, because::Source)]
+pub(crate) enum Source {
+    Io(io::Error),
+    Persist(PersistError),
+    Join(JoinError),
+    Utf8(Utf8Error),
+    Toml(lib::toml::ser::Error),
+    Data(data::Error),
+    Database(database::Error),
+    #[cfg(feature = "reqwest")]
+    Reqwest(reqwest::Error),
+    Error(Error),
+}
 
 #[derive(Default)]
 pub(crate) struct BackgroundTasks {
@@ -37,9 +142,9 @@ pub(crate) struct Mutable {
 impl Mutable {
     /// Re-open the underlying database.
     pub(crate) fn reopen_database(&mut self, indexes: &[PathBuf], dirs: &Dirs) -> Result<()> {
-        let indexes = data::open_from_args(indexes, dirs).context("Opening database files")?;
-        let db =
-            lib::database::Database::open(indexes, &self.config).context("Opening the database")?;
+        let indexes = data::open_from_args(indexes, dirs).context(Message::OpeningDatabaseFiles)?;
+        let db = lib::database::Database::open(indexes, &self.config)
+            .context(Message::OpeningDatabase)?;
         self.database = db;
         Ok(())
     }
@@ -188,7 +293,7 @@ impl Background {
         config.capture_clipboard = capture;
 
         if self.update_config(config).await.is_none() {
-            bail!("Failed to save the configuration");
+            return Err(Message::SavingConfiguration.into());
         }
 
         tracing::info!(capture, "Clipboard capture changed");
@@ -275,11 +380,7 @@ impl Background {
             ($($result:expr),* $(,)?) => {{
                 $(
                     if let Err(error) = $result {
-                        tracing::error!("{error}");
-
-                        for error in error.chain().skip(1) {
-                            tracing::error!("Caused by: {error}");
-                        }
+                        error.log();
                     }
                 )*
             }};
@@ -296,24 +397,30 @@ impl Background {
                     ensure_parent_dir(&path).await?;
 
                     tokio::task::spawn_blocking(move || {
-                        let config = lib::toml::to_string_pretty(&config)?;
+                        let config = lib::toml::to_string_pretty(&config)
+                            .context(Message::SerializingConfiguration)?;
 
-                        let mut tempfile = NamedTempFile::new_in(config_dir)?;
-                        std::io::copy(&mut config.as_bytes(), &mut tempfile)?;
-                        tempfile.persist(&path)?;
+                        let mut tempfile = NamedTempFile::new_in(&config_dir)
+                            .with_context(|| Message::Writing(path.clone()))?;
+                        std::io::copy(&mut config.as_bytes(), &mut tempfile)
+                            .with_context(|| Message::Writing(path.clone()))?;
+                        tempfile
+                            .persist(&path)
+                            .with_context(|| Message::Writing(path.clone()))?;
                         tracing::info!("Wrote new configuration to {}", path.display());
-                        Ok::<_, anyhow::Error>(())
+                        Ok::<_, Error>(())
                     })
-                    .await?
+                    .await
+                    .context(Message::BlockingTask)?
                 };
 
-                let task1 = task.await.context("Saving configuration to disk");
+                let task1 = task.await.context(Message::SavingConfigurationToDisk);
 
                 let mut mutable = self.mutable.write().await;
                 mutable.config = new_config;
                 let task2 = mutable
                     .reopen_database(&args.index[..], &self.shared.dirs)
-                    .context("Re-opening database");
+                    .context(Message::ReopeningDatabase);
 
                 report!(task1, task2);
                 let _ = callback.send(());
@@ -382,14 +489,14 @@ impl Background {
                                 completion.set_cancelled();
                                 Ok(false)
                             } else {
-                                task1.context("Re-building database")
+                                task1.context(Message::RebuildingDatabase)
                             };
 
                             let mut mutable = mutable.write().await;
                             mutable.config.set_installing(&to_download.name, false);
                             let task2 = mutable
                                 .reopen_database(&index[..], &shared.dirs)
-                                .context("Re-opening database");
+                                .context(Message::ReopeningDatabase);
 
                             report!(task1, task2);
                             system_events.send(system::Event::Refresh);
@@ -406,7 +513,7 @@ impl Background {
 
                     mutable
                         .reopen_database(&args.index[..], &self.shared.dirs)
-                        .context("Re-opening database")?;
+                        .context(Message::ReopeningDatabase)?;
 
                     self.system_events.send(system::Event::Refresh);
                 }
@@ -547,7 +654,7 @@ pub(crate) async fn build(
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            bail!(e)
+            return Err(e).context(Message::OpeningIndex(download.index_path.to_path_buf()));
         }
     }
 
@@ -560,7 +667,7 @@ pub(crate) async fn build(
         force,
     )
     .await
-    .context("Reading dictionary")?;
+    .context(Message::ReadingDictionary)?;
 
     tracing::info!("Loading `{}` from {}", download.name, path.display());
 
@@ -575,7 +682,7 @@ pub(crate) async fn build(
                 force,
             )
             .await
-            .context("Reading multilingual glosses")?;
+            .context(Message::ReadingGlosses)?;
 
             tracing::info!(
                 "Merging glosses into `{}` from {}",
@@ -598,20 +705,28 @@ pub(crate) async fn build(
         let reporter = reporter.clone();
         let shutdown = shutdown.clone();
         move || {
+            let utf8 = || str::from_utf8(&data[..]).context(Message::DecodingDictionary);
+
             let input = match kind {
                 IndexFormat::Jmdict => Input::Jmdict {
-                    jmdict: str::from_utf8(&data[..])?,
-                    glosses: glosses.as_deref().map(str::from_utf8).transpose()?,
+                    jmdict: utf8()?,
+                    glosses: glosses
+                        .as_deref()
+                        .map(str::from_utf8)
+                        .transpose()
+                        .context(Message::DecodingGlosses)?,
                 },
-                IndexFormat::Kanjidic2 => Input::Kanjidic2(str::from_utf8(&data[..])?),
-                IndexFormat::Jmnedict => Input::Jmnedict(str::from_utf8(&data[..])?),
+                IndexFormat::Kanjidic2 => Input::Kanjidic2(utf8()?),
+                IndexFormat::Jmnedict => Input::Jmnedict(utf8()?),
                 IndexFormat::Kradfile => Input::Kradfile(&data[..]),
             };
 
-            Ok::<_, anyhow::Error>(database::build(&*reporter, &shutdown, &name, input)?)
+            database::build(&*reporter, &shutdown, &name, input)
+                .with_context(|| Message::BuildingIndex(name.clone()))
         }
     })
-    .await??;
+    .await
+    .context(Message::BlockingTask)??;
 
     let duration = Instant::now().duration_since(start);
 
@@ -627,7 +742,7 @@ pub(crate) async fn build(
     // index in place rather than a truncated one.
     write_atomic(&download.index_path, buf.as_slice().to_vec())
         .await
-        .with_context(|| anyhow!("{}", download.index_path.display()))?;
+        .with_context(|| Message::Path(download.index_path.to_path_buf()))?;
 
     tracing::info!(
         "Took {duration:?} to build index at {}",
@@ -657,7 +772,7 @@ where
 
 fn ensure_running(shutdown: &Token) -> Result<()> {
     if shutdown.is_set() {
-        bail!("Task cancelled");
+        return Err(Message::Cancelled.into());
     }
 
     Ok(())
@@ -671,12 +786,16 @@ where
     let path = path.to_owned();
 
     tokio::task::spawn_blocking(move || {
-        let mut file = NamedTempFile::new_in(parent)?;
-        std::io::Write::write_all(&mut file, data.as_ref())?;
-        file.persist(&path)?;
+        let mut file =
+            NamedTempFile::new_in(parent).with_context(|| Message::Writing(path.clone()))?;
+        std::io::Write::write_all(&mut file, data.as_ref())
+            .with_context(|| Message::Writing(path.clone()))?;
+        file.persist(&path)
+            .with_context(|| Message::Writing(path.clone()))?;
         Ok(data)
     })
-    .await?
+    .await
+    .context(Message::BlockingTask)?
 }
 
 async fn read_or_download(
@@ -686,12 +805,17 @@ async fn read_or_download(
     dirs: &Dirs,
     url: &str,
     force: bool,
-) -> Result<(PathBuf, Vec<u8>), anyhow::Error> {
+) -> Result<(PathBuf, Vec<u8>)> {
     let (path, bytes) = match path {
-        Some(path) => (path.to_owned(), fs::read(path).await?),
+        Some(path) => {
+            let bytes = fs::read(path)
+                .await
+                .with_context(|| Message::Reading(path.to_owned()))?;
+            (path.to_owned(), bytes)
+        }
         None => {
             let Some((_, name)) = url.rsplit_once('/') else {
-                bail!("Url doesn't have a trailing component: {url}")
+                return Err(Message::UrlMissingName(url.to_owned()).into());
             };
 
             let hash = crate::hash::hash(url);
@@ -700,9 +824,14 @@ async fn read_or_download(
             let bytes = if !path.is_file() || force {
                 download(reporter, shutdown, url, &path)
                     .await
-                    .with_context(|| anyhow!("Downloading {url} to {}", path.display()))?
+                    .with_context(|| Message::Downloading {
+                        url: url.to_owned(),
+                        path: path.clone(),
+                    })?
             } else {
-                fs::read(&path).await?
+                fs::read(&path)
+                    .await
+                    .with_context(|| Message::Reading(path.clone()))?
             };
 
             (path, bytes)
@@ -715,13 +844,13 @@ async fn read_or_download(
     let mut bytes = Vec::new();
     input
         .read_to_end(&mut bytes)
-        .with_context(|| path.display().to_string())?;
+        .with_context(|| Message::Path(path.clone()))?;
     Ok((path, bytes))
 }
 
 #[cfg(not(feature = "reqwest"))]
 async fn download(_: &dyn Reporter, _: &Token, _: &str, _: &Path) -> Result<Vec<u8>> {
-    bail!("Downloading is not supported")
+    Err(Message::DownloadingUnsupported.into())
 }
 
 #[cfg(feature = "reqwest")]
@@ -735,14 +864,20 @@ async fn download(
 
     tracing::info!("Downloading {url} to {}", path.display());
 
-    let client = reqwest::ClientBuilder::new().build()?;
+    let client = reqwest::ClientBuilder::new()
+        .build()
+        .context(Message::BuildingClient)?;
 
     let request = client
         .request(Method::GET, url)
         .header("User-Agent", crate::USER_AGENT)
-        .build()?;
+        .build()
+        .context(Message::BuildingRequest)?;
 
-    let mut response = client.execute(request).await?;
+    let mut response = client
+        .execute(request)
+        .await
+        .context(Message::SendingRequest)?;
 
     let total = response
         .content_length()
@@ -752,7 +887,7 @@ async fn download(
 
     reporter.instrument_start(module_path!(), &format!("Downloading {url}"), total);
 
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response.chunk().await.context(Message::ReadingResponse)? {
         ensure_running(shutdown)?;
         data.extend_from_slice(chunk.as_ref());
         reporter.instrument_progress(chunk.as_ref().len());
@@ -765,7 +900,7 @@ async fn download(
 
 async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
     let Some(parent) = path.parent() else {
-        bail!("Missing parent directory for {}", path.display());
+        return Err(Message::MissingParent(path.to_owned()).into());
     };
 
     let is_dir = match fs::metadata(parent).await {
@@ -775,7 +910,9 @@ async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
     };
 
     if !is_dir {
-        fs::create_dir_all(parent).await?;
+        fs::create_dir_all(parent)
+            .await
+            .with_context(|| Message::Creating(parent.to_owned()))?;
     }
 
     Ok(parent)

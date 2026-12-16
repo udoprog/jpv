@@ -2,13 +2,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 
-use anyhow::{anyhow, Error, Result};
+use because::Context;
 use lib::api;
+
+use super::{Error, Message, Result};
 
 pub(super) async fn list_directory(
     request: api::ListDirectory,
 ) -> Result<api::ListDirectoryResponse> {
-    tokio::task::spawn_blocking(move || list(&request)).await?
+    tokio::task::spawn_blocking(move || list(&request))
+        .await
+        .context(Message::ListingDirectory)?
 }
 
 fn list(request: &api::ListDirectory) -> Result<api::ListDirectoryResponse> {
@@ -16,7 +20,7 @@ fn list(request: &api::ListDirectory) -> Result<api::ListDirectoryResponse> {
     let home = user.as_ref().map(|user| user.home_dir().to_owned());
 
     let requested = if request.path.is_empty() {
-        home.clone().ok_or_else(|| anyhow!("No home directory"))?
+        home.clone().context(Message::NoHomeDirectory)?
     } else {
         PathBuf::from(&request.path)
     };
@@ -108,7 +112,7 @@ fn locate(path: &Path, nearest: bool) -> Result<(PathBuf, Option<String>)> {
 
         current = current
             .parent()
-            .ok_or_else(|| anyhow!("{}: No such directory", path.display()))?;
+            .with_context(|| Message::NoSuchDirectory(path.clone()))?;
     }
 
     let dir = fs::canonicalize(current).map_err(|e| io(current, e))?;
@@ -118,13 +122,13 @@ fn locate(path: &Path, nearest: bool) -> Result<(PathBuf, Option<String>)> {
 /// The error with its path, in one message since only the outermost one
 /// reaches the UI.
 fn io(path: &Path, error: io::Error) -> Error {
-    anyhow!("{}: {error}", path.display())
+    Error::from(Message::PathIo(path.to_owned(), error))
 }
 
 fn utf8(path: &Path) -> Result<String> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| anyhow!("{}: Path is not valid UTF-8", path.display()))
+        .with_context(|| Message::NotUtf8(path.to_owned()))
 }
 
 #[cfg(unix)]

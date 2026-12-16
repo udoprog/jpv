@@ -27,7 +27,6 @@ wayland = ["dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols
 [dependencies]
 lib = { package = "jpv-lib", path = "../jpv-lib" }
 tesseract = { package = "jpv-tesseract", path = "../jpv-tesseract" }
-anyhow = "1.0.75"
 axum = { version = "0.8.6", features = ["ws"] }
 bytes = "1.6.0"
 mime = "0.3.17"
@@ -58,6 +57,7 @@ num_cpus = "1.16.0"
 tokio-stream = "0.1.15"
 directories = "6.0.0"
 reinstallme = { version = "0.1.0", features = ["reinstall"], optional = true }
+because = "0.2.2"
 
 [target.'cfg(unix)'.dependencies]
 tokio-dbus = { version = "0.2.4", optional = true }
@@ -74,6 +74,9 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"], optional = 
 [build-dependencies]
 anyhow = "1.0.75"
 winres = "0.1.12"
+
+[dev-dependencies]
+anyhow = "1.0.75"
 
 [package.metadata.generate-rpm]
 assets = [

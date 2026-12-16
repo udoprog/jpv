@@ -288,8 +288,9 @@ static VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/version.txt"));
 static USER_AGENT: &str = include_str!(concat!(env!("OUT_DIR"), "/user_agent.txt"));
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use because::Context;
 use clap::Parser;
 use clap::Subcommand;
 use lib::config::Config;
@@ -326,10 +327,25 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => error.exit(),
+    };
+
+    match run(args).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            error.report();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: Args) -> command::Result<()> {
     use tracing_subscriber::Layer;
 
-    let args = Args::try_parse()?;
+    use self::command::Message;
 
     let directive = match &args.command {
         // Logging is not desired for CLI tool by default.
@@ -340,7 +356,8 @@ async fn main() -> Result<()> {
     let mut filter = EnvFilter::builder();
 
     if let Some(directive) = directive {
-        filter = filter.with_default_directive(directive.parse()?);
+        filter =
+            filter.with_default_directive(directive.parse().context(Message::ParsingLogFilter)?);
     }
 
     let filter = filter.from_env_lossy();
@@ -353,11 +370,11 @@ async fn main() -> Result<()> {
     let layer = tracing_subscriber::fmt::layer().with_subscriber(layer);
     let layer = capturing_layer.with_subscriber(layer);
     let layer = filter.with_subscriber(layer);
-    layer.try_init()?;
+    layer.try_init().context(Message::SettingUpLogging)?;
 
-    let dirs = Dirs::open()?;
+    let dirs = Dirs::open().context(Message::LocatingDirectories)?;
 
-    let config = Config::load(&dirs).context("Loading configuration")?;
+    let config = Config::load(&dirs).context(Message::LoadingConfiguration)?;
 
     match &args.command {
         None => {

@@ -7,8 +7,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use because::Context;
 use clap::Parser;
+
+use super::{Message, Result};
 
 #[derive(Parser)]
 pub(crate) struct InstallArgs {}
@@ -200,18 +202,19 @@ fn kpackagetool(env: &Env<'_>, args: &[&OsStr]) -> Result<bool> {
     {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e).with_context(|| format!("Running {KPACKAGETOOL}")),
+        Err(e) => return Err(e).context(Message::Running(KPACKAGETOOL)),
     };
 
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "{KPACKAGETOOL} {:?} exited with {}: {}",
-            args,
-            output.status,
-            format!("{stdout}{stderr}").trim()
-        );
+        return Err(Message::ToolFailed {
+            program: KPACKAGETOOL,
+            args: format!("{args:?}"),
+            status: output.status,
+            output: format!("{stdout}{stderr}").trim().to_owned(),
+        }
+        .into());
     }
 
     Ok(true)
@@ -236,7 +239,7 @@ fn kpackage_install(env: &Env<'_>, component: &Component) -> Result<bool> {
         "--install"
     };
 
-    let staging = tempfile::tempdir().context("Creating a staging directory")?;
+    let staging = tempfile::tempdir().context(Message::CreatingStagingDirectory)?;
     let package = staging.path().join(PLASMOID_ID);
     write_files(&package, component, env.exe, |path| {
         path.strip_prefix(PLASMOID_DIR).ok()
@@ -260,11 +263,11 @@ fn kpackage_uninstall(env: &Env<'_>, component: &Component) -> Result<bool> {
 
 /// Test that everything under `dir` is a file or directory of `component`.
 fn only_contains(root: &Path, dir: &Path, component: &Component) -> Result<bool> {
-    let entries = std::fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).with_context(|| Message::Reading(dir.to_owned()))?;
 
     for entry in entries {
         let path = entry
-            .with_context(|| format!("Reading {}", dir.display()))?
+            .with_context(|| Message::Reading(dir.to_owned()))?
             .path();
 
         let Ok(relative) = path.strip_prefix(root) else {
@@ -301,7 +304,7 @@ fn data_home(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Result<
     }
 
     let Some(home) = home.map(PathBuf::from).filter(|h| h.is_absolute()) else {
-        bail!("Neither XDG_DATA_HOME nor HOME is set to an absolute path");
+        return Err(Message::NoDataHome.into());
     };
 
     Ok(home.join(".local").join("share"))
@@ -363,11 +366,11 @@ fn write_files<'a>(
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("Creating {}", parent.display()))?;
+                .with_context(|| Message::Creating(parent.to_owned()))?;
         }
 
         std::fs::write(&path, render(&file.contents, exe))
-            .with_context(|| format!("Writing {}", path.display()))?;
+            .with_context(|| Message::Writing(path.clone()))?;
 
         written.push(path);
     }
@@ -424,7 +427,7 @@ fn uninstall_from(env: &Env<'_>) -> Result<Vec<PathBuf>> {
             match std::fs::remove_file(&path) {
                 Ok(()) => removed.push(path),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e).with_context(|| format!("Removing {}", path.display())),
+                Err(e) => return Err(e).context(Message::Removing(path)),
             }
         }
 
@@ -440,7 +443,7 @@ fn uninstall_from(env: &Env<'_>) -> Result<Vec<PathBuf>> {
                         e.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
                     ) => {}
-                Err(e) => return Err(e).with_context(|| format!("Removing {}", path.display())),
+                Err(e) => return Err(e).context(Message::Removing(path)),
             }
         }
     }
@@ -479,7 +482,7 @@ fn refresh_caches(root: &Path) {
 
 fn ensure_supported() -> Result<()> {
     if !cfg!(target_os = "linux") {
-        bail!("Desktop integration is only supported on Linux");
+        return Err(Message::UnsupportedPlatform.into());
     }
 
     Ok(())
@@ -489,9 +492,9 @@ pub(crate) fn install(_: &InstallArgs) -> Result<()> {
     ensure_supported()?;
 
     let root = env_data_home()?;
-    let exe = std::env::current_exe().context("Finding the running binary")?;
+    let exe = std::env::current_exe().context(Message::FindingBinary)?;
     let Some(exe) = exe.to_str() else {
-        bail!("The path to jpv is not valid UTF-8: {}", exe.display());
+        return Err(Message::BinaryNotUtf8(exe).into());
     };
 
     let env = Env {

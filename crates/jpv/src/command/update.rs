@@ -3,8 +3,11 @@
 //!
 //! The release lookup, download and swap are [`reinstallme::reinstall`]'s.
 
-use anyhow::Result;
+#[cfg(feature = "reqwest")]
+use because::Context;
 use clap::Parser;
+
+use super::{Message, Result};
 
 #[derive(Parser)]
 pub(crate) struct UpdateArgs {
@@ -17,19 +20,23 @@ pub(crate) struct UpdateArgs {
 
 #[cfg(not(feature = "reqwest"))]
 pub(crate) async fn run(_: &UpdateArgs) -> Result<()> {
-    anyhow::bail!("jpv was built without the `reqwest` feature and cannot download updates")
+    Err(Message::UpdateUnsupported.into())
 }
 
 #[cfg(feature = "reqwest")]
 pub(crate) async fn run(args: &UpdateArgs) -> Result<()> {
     let force = args.force;
-    tokio::task::spawn_blocking(move || imp::run(force)).await?
+    tokio::task::spawn_blocking(move || imp::run(force))
+        .await
+        .context(Message::RunningUpdate)?
 }
 
 #[cfg(feature = "reqwest")]
 mod imp {
-    use anyhow::Result;
+    use because::Context;
     use reinstallme::reinstall::{Check, Error, Event, Reporter, Update};
+
+    use crate::command::{Message, Result};
 
     pub(super) fn run(force: bool) -> Result<()> {
         let reporter = Reporter::new(|event| {
@@ -42,17 +49,16 @@ mod imp {
             .force(force)
             .reporter(reporter);
 
-        let pending = match update.check() {
-            Ok(Check::UpToDate { current, .. }) => {
+        let pending = match explain(update.check())? {
+            Check::UpToDate { current, .. } => {
                 println!("jpv {current} is up to date");
                 return Ok(());
             }
-            Ok(Check::Available(pending)) => pending,
-            Err(error) => return Err(explain(error)),
+            Check::Available(pending) => pending,
         };
 
         let (from, to) = (pending.current().to_owned(), pending.latest().to_owned());
-        pending.install().map_err(explain)?;
+        explain(pending.install())?;
 
         println!("jpv updated from {from} to {to}");
         println!("Restart the jpv service if it is running to use the new version");
@@ -60,20 +66,17 @@ mod imp {
     }
 
     /// Phrases errors the user can act on in jpv's terms.
-    fn explain(error: Error) -> anyhow::Error {
-        match error {
-            Error::Managed { exe } if cfg!(windows) => anyhow::anyhow!(
-                "{} was installed by the MSI; install the new MSI from https://github.com/udoprog/jpv/releases instead",
-                exe.display()
-            ),
-            Error::Managed { exe } => anyhow::anyhow!(
-                "{} is managed by the system package manager; update jpv through it instead",
-                exe.display()
-            ),
-            Error::Incomparable { latest, current } => anyhow::anyhow!(
-                "Cannot tell whether {latest} is newer than this build ({current}); pass --force to install it anyway"
-            ),
-            error => anyhow::Error::new(error).context("Updating jpv"),
+    fn explain<T>(result: std::result::Result<T, Error>) -> Result<T> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(Error::Managed { exe }) if cfg!(windows) => {
+                Err(Message::UpdateManagedByMsi(exe).into())
+            }
+            Err(Error::Managed { exe }) => Err(Message::UpdateManagedBySystem(exe).into()),
+            Err(Error::Incomparable { latest, current }) => {
+                Err(Message::UpdateIncomparable { latest, current }.into())
+            }
+            Err(error) => Err(error).context(Message::Updating),
         }
     }
 }

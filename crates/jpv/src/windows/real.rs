@@ -2,22 +2,50 @@ use std::future::Future;
 use std::io::Cursor;
 use std::pin::{pin, Pin};
 
-use anyhow::Result;
 use async_fuse::Fuse;
+use because::Context;
 use tokio::sync::futures::Notified;
 use winctx::event::{ClipboardEvent, Event, MouseButton};
 
 use crate::background::Background;
 use crate::open_uri;
-use crate::system::{self, Setup, Start, SystemEvents};
+use crate::system::{self, Setup, Start, StartError, SystemEvents};
 use crate::VERSION;
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Error raised by the Windows integration.
+#[derive(because::Error)]
+pub(crate) struct Error {
+    message: Message,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("Acquiring the instance mutex")]
+    AcquiringMutex,
+    #[message("Building the window")]
+    BuildingWindow,
+    #[message("Running the event loop")]
+    EventLoop,
+    #[message("Decoding clipboard image")]
+    DecodingImage,
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Winctx(winctx::Error),
+    Image(image::ImageError),
+}
 
 const ICON: &[u8] = include_bytes!("../../res/jpv22.ico");
 const NAME: &str = "se.tedro.JapaneseDictionary";
 
 /// Setup system integration.
 pub(crate) fn setup() -> Result<Setup> {
-    let Some(mutex) = winctx::NamedMutex::create_acquired(NAME)? else {
+    let Some(mutex) = winctx::NamedMutex::create_acquired(NAME).context(Message::AcquiringMutex)?
+    else {
         return Ok(Setup::Busy);
     };
 
@@ -35,7 +63,7 @@ impl Start for Windows {
         shutdown: Notified<'a>,
         system_events: &'a SystemEvents,
         _: &'a Background,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StartError>> + 'a>> {
         Box::pin(async move {
             let mut shutdown = pin!(Fuse::new(shutdown));
             let mut window = winctx::CreateWindow::new(NAME).clipboard_events(true);
@@ -50,7 +78,7 @@ impl Start for Windows {
                 .id();
             let exit = menu.push_entry("Quit").id();
 
-            let (sender, mut event_loop) = window.build().await?;
+            let (sender, mut event_loop) = window.build().await.context(Message::BuildingWindow)?;
 
             loop {
                 tokio::select! {
@@ -58,11 +86,11 @@ impl Start for Windows {
                         sender.shutdown();
                     },
                     event = event_loop.tick() => {
-                        match event? {
+                        match event.context(Message::EventLoop)? {
                             Event::Clipboard { event, .. } => match event {
                                 ClipboardEvent::BitMap(bitmap) => {
-                                    let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(& bitmap[..]))?;
-                                    let image = image::DynamicImage::from_decoder(decoder)?;
+                                    let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(& bitmap[..])).context(Message::DecodingImage)?;
+                                    let image = image::DynamicImage::from_decoder(decoder).context(Message::DecodingImage)?;
                                     system_events.send(system::Event::SendDynamicImage(image.clone()));
                                 }
                                 ClipboardEvent::Text(text) => {

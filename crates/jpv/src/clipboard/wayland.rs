@@ -3,18 +3,64 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use because::Context;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncReadExt, Interest};
 use tokio::sync::watch;
 use wayland_client::backend::{ObjectId, WaylandError};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::globals::{registry_queue_init, GlobalError, GlobalListContents};
 use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
-use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{
+    event_created_child, Connection, Dispatch, DispatchError, Proxy, QueueHandle,
+};
 use wayland_protocols::ext::data_control::v1::client as ext;
 use wayland_protocols_wlr::data_control::v1::client as wlr;
 
 use crate::system::{Event, SendClipboardData, SystemEvents};
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Error raised while capturing the clipboard.
+#[derive(because::Error)]
+pub(crate) struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("Listing Wayland globals")]
+    ListingGlobals,
+    #[message("Duplicating the Wayland connection")]
+    DuplicatingConnection,
+    #[message("Watching the Wayland connection")]
+    WatchingConnection,
+    #[message("Dispatching Wayland events")]
+    Dispatching,
+    #[message("The compositor removed the clipboard data device")]
+    DeviceRemoved,
+    #[message("Flushing Wayland requests")]
+    Flushing,
+    #[message("Reading Wayland events")]
+    ReadingEvents,
+    #[message("Creating a pipe")]
+    CreatingPipe,
+    #[message("Reading {0}")]
+    Reading(String),
+    #[message("Timed out reading {0}")]
+    TimedOut(String),
+    #[message("Selection is larger than {0} bytes")]
+    TooLarge(u64),
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Io(io::Error),
+    Global(GlobalError),
+    Dispatch(DispatchError),
+    Wayland(WaylandError),
+}
 
 /// Mime types we accept in order of preference. This is the same order as the
 /// GNOME extension uses, so that the service handles them the same way.
@@ -176,7 +222,7 @@ struct Watcher {
 impl Watcher {
     fn new(conn: &Connection) -> Result<Option<Self>> {
         let (globals, queue) =
-            registry_queue_init::<State>(conn).context("Listing Wayland globals")?;
+            registry_queue_init::<State>(conn).context(Message::ListingGlobals)?;
         let qh = queue.handle();
 
         let Ok(seat) = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=1, ()) else {
@@ -226,22 +272,23 @@ impl Watcher {
             .backend()
             .poll_fd()
             .try_clone_to_owned()
-            .context("Duplicating the Wayland connection")?;
+            .context(Message::DuplicatingConnection)?;
 
         // SAFETY: The descriptor is owned by the AsyncFd, so it stays open and
         // refers to the same file description for as long as it is registered.
         let fd = unsafe { AsyncFd::register_with_interest(poll_fd, Interest::READABLE) }
-            .map_err(|error| error.into_parts().1)?;
+            .map_err(|error| error.into_parts().1)
+            .context(Message::WatchingConnection)?;
 
         let mut capture_closed = false;
 
         loop {
             self.queue
                 .dispatch_pending(&mut self.state)
-                .context("Dispatching Wayland events")?;
+                .context(Message::Dispatching)?;
 
             if self.state.finished {
-                bail!("The compositor removed the clipboard data device");
+                return Err(Message::DeviceRemoved.into());
             }
 
             if let Some(selection) = self.state.selection.take() {
@@ -258,7 +305,7 @@ impl Watcher {
                 continue;
             }
 
-            self.queue.flush().context("Flushing Wayland requests")?;
+            self.queue.flush().context(Message::Flushing)?;
 
             let Some(guard) = self.queue.prepare_read() else {
                 continue;
@@ -266,7 +313,7 @@ impl Watcher {
 
             tokio::select! {
                 ready = fd.readable() => {
-                    let mut ready = ready?;
+                    let mut ready = ready.context(Message::WatchingConnection)?;
 
                     match guard.read() {
                         Ok(_) => {}
@@ -274,7 +321,7 @@ impl Watcher {
                             ready.clear_ready();
                         }
                         Err(error) => {
-                            return Err(error).context("Reading Wayland events");
+                            return Err(error).context(Message::ReadingEvents);
                         }
                     }
                 }
@@ -299,14 +346,15 @@ impl Watcher {
             return Ok(None);
         };
 
-        let (reader, writer) = io::pipe()?;
+        let (reader, writer) = io::pipe().context(Message::CreatingPipe)?;
         let writer = OwnedFd::from(writer);
         selection.offer.receive(mime_type, &writer);
-        conn.flush().context("Flushing Wayland requests")?;
+        conn.flush().context(Message::Flushing)?;
         // Our copy of the write end must be closed for the read to end.
         drop(writer);
 
-        let mut reader = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
+        let mut reader = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(reader))
+            .context(Message::CreatingPipe)?;
         let mut data = Vec::new();
 
         let read = async {
@@ -318,13 +366,13 @@ impl Watcher {
 
         match tokio::time::timeout(READ_TIMEOUT, read).await {
             Ok(result) => {
-                result?;
+                result.with_context(|| Message::Reading(mime_type.to_owned()))?;
             }
-            Err(..) => bail!("Timed out reading {mime_type}"),
+            Err(..) => return Err(Message::TimedOut(mime_type.to_owned()).into()),
         }
 
         if data.len() as u64 > MAX_SIZE {
-            bail!("Selection is larger than {MAX_SIZE} bytes");
+            return Err(Message::TooLarge(MAX_SIZE).into());
         }
 
         if data.is_empty() {

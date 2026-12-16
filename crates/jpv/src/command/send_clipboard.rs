@@ -2,8 +2,10 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 
-use anyhow::Result;
+use because::Context;
 use clap::Parser;
+
+use super::{Message, Result};
 
 #[derive(Parser)]
 pub(crate) struct SendClipboardArgs {
@@ -25,12 +27,16 @@ pub(crate) async fn run(args: &SendClipboardArgs) -> Result<()> {
                 secondary: args.secondary.clone(),
             };
 
-            let data = musli::storage::to_vec(&json)?;
-            crate::dbus::send_clipboard(args.ty.as_deref(), &data).await?;
+            let data = musli::storage::to_vec(&json).context(Message::EncodingClipboard)?;
+            crate::dbus::send_clipboard(args.ty.as_deref(), &data)
+                .await
+                .context(Message::SendingClipboard)?;
         }
         _ => {
             let data = to_bytes(&args.data);
-            crate::dbus::send_clipboard(args.ty.as_deref(), data.as_ref()).await?;
+            crate::dbus::send_clipboard(args.ty.as_deref(), data.as_ref())
+                .await
+                .context(Message::SendingClipboard)?;
         }
     }
 

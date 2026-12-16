@@ -1,12 +1,20 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use anyhow::Result;
 use lib::api;
 use tokio::sync::broadcast::{Receiver, Sender};
 use tokio::sync::futures::Notified;
 
 use crate::background::Background;
+
+/// Error raised by the started system integration: D-Bus on Unix, the
+/// window and tray icon on Windows, and none elsewhere.
+#[cfg(all(unix, feature = "dbus"))]
+pub(crate) type StartError = crate::dbus::Error;
+#[cfg(windows)]
+pub(crate) type StartError = crate::windows::Error;
+#[cfg(not(any(windows, all(unix, feature = "dbus"))))]
+pub(crate) type StartError = std::convert::Infallible;
 
 /// Service startup.
 pub(crate) trait Start {
@@ -16,7 +24,7 @@ pub(crate) trait Start {
         shutdown: Notified<'a>,
         system_events: &'a SystemEvents,
         background: &'a Background,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), StartError>> + 'a>>;
 }
 
 pub(crate) enum Setup {

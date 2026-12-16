@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use because::Context;
 use clap::Parser;
 use lib::config::Config;
 use lib::data;
@@ -14,6 +14,7 @@ use lib::database::{Database, Entry, Id};
 use lib::inflection;
 use lib::{Dirs, Form, Furigana, PartOfSpeech};
 
+use super::{Message, Result};
 use crate::Args;
 
 #[derive(Parser)]
@@ -75,7 +76,7 @@ pub(crate) async fn run(
         Some("rich") => OutputFormat::Rich,
         Some("json") | None => OutputFormat::Json,
         Some("json-pretty") => OutputFormat::JsonPretty,
-        Some(name) => bail!("Unsupported output format: {}", name),
+        Some(name) => return Err(Message::UnsupportedOutputFormat(name.to_owned()).into()),
     };
 
     if cli_args.list_pos {
@@ -89,18 +90,19 @@ pub(crate) async fn run(
     }
 
     // SAFETY: we know this is only initialized once here exclusively.
-    let indexes = data::open_from_args(&args.index[..], dirs)?;
-    let db = Database::open(indexes, &config)?;
+    let indexes =
+        data::open_from_args(&args.index[..], dirs).context(Message::OpeningDatabaseFiles)?;
+    let db = Database::open(indexes, &config).context(Message::OpeningDatabase)?;
 
     if let Some(path) = &cli_args.long {
-        let ids = db.all()?;
+        let ids = db.all().context(Message::ListingEntries)?;
 
-        let mut f = fs::File::create(path)?;
+        let mut f = fs::File::create(path).with_context(|| Message::Creating(path.clone()))?;
 
         let mut uniq = HashSet::new();
 
         for id in ids {
-            let Entry::Phrase(entry) = db.entry_at(id)? else {
+            let Entry::Phrase(entry) = db.entry_at(id).context(Message::ReadingEntry)? else {
                 continue;
             };
 
@@ -119,13 +121,19 @@ pub(crate) async fn run(
                     }
 
                     if uniq.insert((kanji, reading)) {
-                        writeln!(f, "#{}: {kanji}: {reading}", entry.sequence)?;
+                        writeln!(f, "#{}: {kanji}: {reading}", entry.sequence)
+                            .with_context(|| Message::Writing(path.clone()))?;
                     }
 
-                    if let Some(e) = db.literal_to_kanji(kanji)? {
+                    let e = db
+                        .literal_to_kanji(kanji)
+                        .with_context(|| Message::LookingUpKanji(kanji.to_owned()))?;
+
+                    if let Some(e) = e {
                         for reading in e.readings {
                             if matches!(reading.ty, "ja_kun" | "ja_on") {
-                                writeln!(f, "  {}: {}", reading.ty, reading.text)?;
+                                writeln!(f, "  {}: {}", reading.ty, reading.text)
+                                    .with_context(|| Message::Writing(path.clone()))?;
                             }
                         }
                     };
@@ -180,15 +188,22 @@ fn select_ids(
     let mut to_look_up = BTreeSet::new();
 
     for &seq in sequences {
-        to_look_up.extend(db.sequence_to_id(seq)?);
+        to_look_up.extend(
+            db.sequence_to_id(seq)
+                .context(Message::LookingUpSequence(seq))?,
+        );
     }
 
     for input in arguments {
         if sequences.is_empty() {
-            to_look_up.extend(db.lookup(input)?);
+            to_look_up.extend(
+                db.lookup(input)
+                    .with_context(|| Message::LookingUp(input.clone()))?,
+            );
         } else {
             let filter = db
-                .lookup(input)?
+                .lookup(input)
+                .with_context(|| Message::LookingUp(input.clone()))?
                 .into_iter()
                 .map(|id| id.key())
                 .collect::<HashSet<_>>();
@@ -206,7 +221,7 @@ fn select_ids(
             pos.insert(p);
         }
 
-        let ids = db.by_pos(pos)?;
+        let ids = db.by_pos(pos).context(Message::FilteringByPos)?;
 
         if arguments.is_empty() && sequences.is_empty() {
             to_look_up.extend(ids);
@@ -231,7 +246,7 @@ fn print_rich<O>(
 where
     O: ?Sized + Write,
 {
-    match db.entry_at(id)? {
+    match db.entry_at(id).context(Message::ReadingEntry)? {
         Entry::Phrase(d) => {
             println!("#{i} Sequence: {}", d.sequence);
 
@@ -274,14 +289,15 @@ where
             let p = "  ";
 
             for (_, c, _) in inflection::conjugate(&d) {
-                writeln!(o, "{p}# Inflections:")?;
+                writeln!(o, "{p}# Inflections:").context(Message::WritingOutput)?;
 
-                writeln!(o, "{p}  Dictionary:")?;
+                writeln!(o, "{p}  Dictionary:").context(Message::WritingOutput)?;
                 writeln!(
                     o,
                     "{p}  - {}",
                     maybe_furigana(c.dictionary.furigana(), !cli_args.no_furigana)
-                )?;
+                )
+                .context(Message::WritingOutput)?;
 
                 for (c, form) in c.inflections {
                     if cli_args.polite != c.contains(Form::Honorific) {
@@ -289,45 +305,46 @@ where
                     }
 
                     let fur = form.furigana();
-                    writeln!(o, "{p}  {c:?}:")?;
+                    writeln!(o, "{p}  {c:?}:").context(Message::WritingOutput)?;
                     writeln!(
                         o,
                         "{p}  - {}",
                         maybe_furigana(fur.borrow(), !cli_args.no_furigana)
-                    )?;
+                    )
+                    .context(Message::WritingOutput)?;
                 }
             }
         }
         Entry::Kanji(kanji) => {
-            writeln!(o, "Kanji: {}", kanji.literal)?;
+            writeln!(o, "Kanji: {}", kanji.literal).context(Message::WritingOutput)?;
 
             for reading in kanji.readings {
-                writeln!(o, "{}: {}", reading.ty, reading.text)?;
+                writeln!(o, "{}: {}", reading.ty, reading.text).context(Message::WritingOutput)?;
             }
 
             for meaning in kanji.meanings {
                 if let Some(lang) = meaning.lang {
-                    writeln!(o, "{lang}: {}", meaning.text)?;
+                    writeln!(o, "{lang}: {}", meaning.text).context(Message::WritingOutput)?;
                 } else {
-                    writeln!(o, "{}", meaning.text)?;
+                    writeln!(o, "{}", meaning.text).context(Message::WritingOutput)?;
                 }
             }
         }
         Entry::Name(entry) => {
             for kanji in entry.kanji.iter() {
-                writeln!(o, "Kanji: {kanji}")?;
+                writeln!(o, "Kanji: {kanji}").context(Message::WritingOutput)?;
             }
 
             for reading in entry.reading.iter() {
-                writeln!(o, "Reading: {}", reading.text)?;
+                writeln!(o, "Reading: {}", reading.text).context(Message::WritingOutput)?;
             }
         }
         _ => {
-            writeln!(o, "Unsupported entry")?;
+            writeln!(o, "Unsupported entry").context(Message::WritingOutput)?;
         }
     }
 
-    o.flush()?;
+    o.flush().context(Message::WritingOutput)?;
     Ok(())
 }
 
@@ -342,15 +359,15 @@ fn print_json<O>(
 where
     O: ?Sized + Write,
 {
-    let output = db.entry_at(*id)?;
+    let output = db.entry_at(*id).context(Message::ReadingEntry)?;
 
     if pretty {
-        serde_json::to_writer_pretty(&mut *o, &output)?;
+        serde_json::to_writer_pretty(&mut *o, &output).context(Message::WritingOutput)?;
     } else {
-        serde_json::to_writer(&mut *o, &output)?;
+        serde_json::to_writer(&mut *o, &output).context(Message::WritingOutput)?;
     }
 
-    writeln!(o)?;
+    writeln!(o).context(Message::WritingOutput)?;
     Ok(())
 }
 

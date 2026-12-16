@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use because::Context;
 use clap::Parser;
 
 use lib::config::Config;
@@ -8,6 +8,7 @@ use lib::reporter::EmptyReporter;
 use lib::token::Token;
 use lib::Dirs;
 
+use super::{Message, Result};
 use crate::background::DownloadOverrides;
 use crate::Args;
 
@@ -34,7 +35,7 @@ pub(crate) async fn run(
 
     for path in &build_args.path {
         let Some((id, path)) = path.split_once('=') else {
-            bail!("Bad override: {path}");
+            return Err(Message::BadOverride(path.clone()).into());
         };
 
         overrides.insert(id, path);
@@ -53,9 +54,12 @@ pub(crate) async fn run(
             &to_download,
             force_all || build_args.force.contains(&to_download.name),
         )
-        .await?;
+        .await
+        .with_context(|| Message::Building(to_download.name.clone()))?;
     }
 
-    crate::dbus::shutdown().await?;
+    crate::dbus::shutdown()
+        .await
+        .context(Message::ShuttingDownService)?;
     Ok(())
 }

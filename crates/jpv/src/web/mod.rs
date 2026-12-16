@@ -16,19 +16,22 @@ use self::json::Json;
 pub(crate) use self::r#impl::{BIND, PORT};
 
 use std::cmp::Reverse;
-use std::fmt;
 use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
+use std::num::TryFromIntError;
+use std::path::PathBuf;
 
-use anyhow::Result;
 use axum::body::Body;
 use axum::extract::{Path, Query};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Extension, Router};
+use because::Context;
 use lib::api;
 use lib::config::Config;
+use lib::database;
 use musli::Encode;
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -38,12 +41,81 @@ use self::origin::Origins;
 use crate::background::{Background, Install};
 use crate::system;
 
+pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Error raised while serving the web interface.
+#[derive(because::Error)]
+pub(crate) struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+pub(crate) enum Message {
+    #[message("Reading the listening address")]
+    LocalAddress,
+    #[message("Serving HTTP")]
+    Serving,
+    #[message("Missing entry by id `{0}`")]
+    MissingEntry(u32),
+    #[message("Missing kanji by literal `{0}`")]
+    MissingKanji(String),
+    #[message("Failed to update configuration")]
+    UpdatingConfiguration,
+    #[message("Looking up entry `{0}`")]
+    LookingUpEntry(u32),
+    #[message("Looking up kanji `{0}`")]
+    LookingUpKanji(String),
+    #[message("Searching `{0}`")]
+    Searching(String),
+    #[message("Analyzing `{0}`")]
+    Analyzing(String),
+    #[message("Reading installed indexes")]
+    ReadingInstalled,
+    #[message("Sending message")]
+    Sending,
+    #[message("Receiving message")]
+    Receiving,
+    #[message("Encoding message")]
+    Encoding,
+    #[message("Decoding request")]
+    Decoding,
+    #[message("No such kanji")]
+    NoSuchKanji,
+    #[message("Unsupported request kind {0}")]
+    UnsupportedRequest(String),
+    #[message("Image dimensions out of range")]
+    ImageDimensions,
+    #[message("Listing directory")]
+    ListingDirectory,
+    #[message("No home directory")]
+    NoHomeDirectory,
+    #[message("{0}: {1}")]
+    PathIo(PathBuf, io::Error),
+    #[message("{0}: No such directory")]
+    NoSuchDirectory(PathBuf),
+    #[message("{0}: Path is not valid UTF-8")]
+    NotUtf8(PathBuf),
+}
+
+#[derive(Debug, because::Source)]
+pub(crate) enum Source {
+    Io(io::Error),
+    Axum(axum::Error),
+    Musli(musli::storage::Error),
+    Database(database::Error),
+    TryFromInt(TryFromIntError),
+    Join(tokio::task::JoinError),
+}
+
 pub(crate) fn setup(
     listener: TcpListener,
     background: Background,
     system_events: system::SystemEvents,
 ) -> Result<impl Future<Output = Result<()>>> {
-    let origins = Origins::new([listener.local_addr()?.port()].into_iter().chain(PORT));
+    let local_port = listener.local_addr().context(Message::LocalAddress)?.port();
+    let origins = Origins::new([local_port].into_iter().chain(PORT));
 
     let app = self::r#impl::router()
         .layer(middleware::from_fn_with_state(
@@ -60,7 +132,7 @@ pub(crate) fn setup(
     );
 
     Ok(async move {
-        service.await?;
+        service.await.context(Message::Serving)?;
         Ok(())
     })
 }
@@ -88,46 +160,33 @@ fn public() -> CorsLayer {
 type RequestResult<T> = std::result::Result<T, RequestError>;
 
 struct RequestError {
-    error: anyhow::Error,
+    error: Error,
     status: Option<StatusCode>,
 }
 
 impl RequestError {
-    fn not_found<M>(msg: M) -> Self
-    where
-        M: fmt::Display + fmt::Debug + Send + Sync + 'static,
-    {
+    fn not_found(message: Message) -> Self {
         Self {
-            error: anyhow::Error::msg(msg),
+            error: Error::from(message),
             status: Some(StatusCode::NOT_FOUND),
         }
     }
 
-    fn internal<M>(msg: M) -> Self
-    where
-        M: fmt::Display + fmt::Debug + Send + Sync + 'static,
-    {
+    fn internal(message: Message) -> Self {
         Self {
-            error: anyhow::Error::msg(msg),
+            error: Error::from(message),
             status: Some(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
 }
 
-impl From<anyhow::Error> for RequestError {
+impl From<Error> for RequestError {
     #[inline]
-    fn from(error: anyhow::Error) -> Self {
+    fn from(error: Error) -> Self {
         Self {
             error,
             status: None,
         }
-    }
-}
-
-impl From<lib::database::Error> for RequestError {
-    #[inline]
-    fn from(error: lib::database::Error) -> Self {
-        Self::from(anyhow::Error::from(error))
     }
 }
 
@@ -137,10 +196,11 @@ async fn entry(
 ) -> RequestResult<Json<api::OwnedEntryResponse>> {
     let db = bg.database().await;
 
-    let Some(entry) = db.sequence_to_entry(sequence)? else {
-        return Err(RequestError::not_found(format!(
-            "Missing entry by id `{sequence}`"
-        )));
+    let Some(entry) = db
+        .sequence_to_entry(sequence)
+        .context(Message::LookingUpEntry(sequence))?
+    else {
+        return Err(RequestError::not_found(Message::MissingEntry(sequence)));
     };
 
     Ok(Json(api::OwnedEntryResponse {
@@ -153,9 +213,7 @@ async fn kanji(
     Extension(bg): Extension<Background>,
 ) -> RequestResult<Json<api::OwnedKanjiResponse>> {
     let Some(kanji) = handle_kanji(&bg, &literal).await? else {
-        return Err(RequestError::not_found(format!(
-            "Missing kanji by literal `{literal}`",
-        )));
+        return Err(RequestError::not_found(Message::MissingKanji(literal)));
     };
 
     Ok(Json(kanji))
@@ -164,11 +222,16 @@ async fn kanji(
 async fn handle_kanji(bg: &Background, literal: &str) -> Result<Option<api::OwnedKanjiResponse>> {
     let db = bg.database().await;
 
-    let Some(entry) = db.literal_to_kanji(literal)? else {
+    let Some(entry) = db
+        .literal_to_kanji(literal)
+        .with_context(|| Message::LookingUpKanji(literal.to_owned()))?
+    else {
         return Ok(None);
     };
 
-    let radicals = db.literal_to_radicals(literal)?;
+    let radicals = db
+        .literal_to_radicals(literal)
+        .with_context(|| Message::LookingUpKanji(literal.to_owned()))?;
 
     Ok(Some(api::OwnedKanjiResponse {
         kanji: lib::to_owned(entry),
@@ -190,7 +253,9 @@ async fn handle_search_request(
     request: api::SearchRequest,
 ) -> Result<api::OwnedSearchResponse> {
     let db = bg.database().await;
-    let search = db.search(&request.q)?;
+    let search = db
+        .search(&request.q)
+        .with_context(|| Message::Searching(request.q.clone()))?;
 
     let mut phrases = Vec::new();
     let mut names = Vec::new();
@@ -244,7 +309,7 @@ async fn update_config(
     axum::Json(config): axum::Json<Config>,
 ) -> RequestResult<Json<api::Empty>> {
     if bg.update_config_from_web(config).await.is_none() {
-        return Err(RequestError::internal("Failed to update configuration"));
+        return Err(RequestError::internal(Message::UpdatingConfiguration));
     }
 
     Ok(Json(api::Empty))
@@ -272,7 +337,11 @@ async fn handle_analyze_request(
 
     let db = bg.database().await;
 
-    for (key, string) in db.analyze(&request.q, request.start)? {
+    let analysis = db
+        .analyze(&request.q, request.start)
+        .with_context(|| Message::Analyzing(request.q.clone()))?;
+
+    for (key, string) in analysis {
         data.push(api::OwnedAnalyzeEntry {
             key,
             string: string.to_owned(),
@@ -285,8 +354,8 @@ async fn handle_analyze_request(
 
 impl IntoResponse for RequestError {
     fn into_response(self) -> Response {
-        tracing::error!("{}", self.error);
-        let bytes = format!("{}", self.error).into_bytes();
+        tracing::error!("{:#}", self.error);
+        let bytes = format!("{:#}", self.error).into_bytes();
         let mut response = Response::new(Body::from(bytes));
         *response.status_mut() = self.status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         response
