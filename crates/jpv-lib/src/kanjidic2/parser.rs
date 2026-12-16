@@ -1,6 +1,6 @@
 use std::mem;
 
-use anyhow::{anyhow, bail, Context, Result};
+use because::Context;
 use relative_path::RelativePathBuf;
 use xmlparser::{ElementEnd, Token, Tokenizer};
 
@@ -8,6 +8,45 @@ use super::{
     Character, CodePoint, DictionaryReference, Header, Meaning, Misc, QueryCode, Radical, Reading,
     Variant,
 };
+
+type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// Error raised while parsing KANJIDIC2.
+#[derive(because::Error)]
+pub struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("in /{0}")]
+    At(Box<str>),
+    #[message("Unexpected text {0}")]
+    UnexpectedText(Box<str>),
+    #[message("Unexpected open tag {0}")]
+    UnexpectedOpenTag(Box<str>),
+    #[message("Unexpected attribute {0}=\"{1}\"")]
+    UnexpectedAttribute(Box<str>, Box<str>),
+    #[message("Missing {0}")]
+    Missing(&'static str),
+    #[message("Parsing {0}")]
+    Parsing(&'static str),
+    #[message("Unexpected close tag at {0}")]
+    UnexpectedCloseTag(Box<str>),
+    #[message("Unexpected EOF")]
+    UnexpectedEof,
+    #[message("Tokenizing XML")]
+    Tokenizing,
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Xml(xmlparser::Error),
+    ParseInt(std::num::ParseIntError),
+    Nested(Error),
+}
 
 #[derive(Debug)]
 enum S<'a> {
@@ -95,7 +134,7 @@ impl<'a> Parser<'a> {
     /// Parse the next entry.
     pub fn parse(&mut self) -> Result<Option<Character<'a>>> {
         self.parse_inner()
-            .with_context(|| anyhow!("in /{}", self.path))
+            .with_context(|| Message::At(self.path.as_str().into()))
     }
 
     fn parse_inner(&mut self) -> Result<Option<Character<'a>>> {
@@ -123,7 +162,7 @@ impl<'a> Parser<'a> {
                         *o = Some(text);
                     }
                     _ => {
-                        bail!("Unexpected text {text}");
+                        return Err(Message::UnexpectedText(text.into()).into());
                     }
                 },
                 Output::Open(tag) => {
@@ -183,7 +222,7 @@ impl<'a> Parser<'a> {
                         }
                         ("nanori", [.., S::ReadingMeaning { .. }]) => S::Text("nanori", None),
                         _ => {
-                            bail!("Unexpected open tag {tag}");
+                            return Err(Message::UnexpectedOpenTag(tag.into()).into());
                         }
                     };
 
@@ -209,11 +248,11 @@ impl<'a> Parser<'a> {
                         *skip_misclass = Some(value);
                     }
                     _ => {
-                        bail!("Unexpected attribute {key}=\"{value}\"");
+                        return Err(Message::UnexpectedAttribute(key.into(), value.into()).into());
                     }
                 },
                 Output::Close => {
-                    let head = self.stack.pop().context("Missing state")?;
+                    let head = self.stack.pop().context(Message::Missing("state"))?;
 
                     match (&mut self.stack[..], head) {
                         (
@@ -252,11 +291,12 @@ impl<'a> Parser<'a> {
                             },
                         ) => {
                             root.header = Some(Header {
-                                file_version: file_version.context("Missing file_version")?,
+                                file_version: file_version
+                                    .context(Message::Missing("file_version"))?,
                                 database_version: database_version
-                                    .context("Missing database_version")?,
+                                    .context(Message::Missing("database_version"))?,
                                 date_of_creation: date_of_creation
-                                    .context("Missing date_of_creation")?,
+                                    .context(Message::Missing("date_of_creation"))?,
                             });
                         }
                         (
@@ -269,8 +309,8 @@ impl<'a> Parser<'a> {
                         }
                         ([.., S::CodePoint(state)], S::AttrValue("cp_value", "cp_type", value)) => {
                             state.push(CodePoint {
-                                text: value.text.context("Missing cp_value")?,
-                                ty: value.attr.context("Missing cp_type")?,
+                                text: value.text.context(Message::Missing("cp_value"))?,
+                                ty: value.attr.context(Message::Missing("cp_type"))?,
                             });
                         }
                         (
@@ -281,8 +321,8 @@ impl<'a> Parser<'a> {
                         }
                         ([.., S::Radical(state)], S::AttrValue("rad_value", "rad_type", value)) => {
                             state.push(Radical {
-                                text: value.text.context("Missing rad_value")?,
-                                ty: value.attr.context("Missing rad_type")?,
+                                text: value.text.context(Message::Missing("rad_value"))?,
+                                ty: value.attr.context(Message::Missing("rad_type"))?,
                             });
                         }
                         (
@@ -298,14 +338,19 @@ impl<'a> Parser<'a> {
                             })],
                             S::Text("grade", content),
                         ) => {
-                            *grade = content.map(str::parse).transpose()?;
+                            *grade = content
+                                .map(str::parse)
+                                .transpose()
+                                .context(Message::Parsing("grade"))?;
                         }
                         (
                             [.., S::Misc(Misc { stroke_counts, .. })],
                             S::Text("stroke_count", content),
                         ) => {
                             if let Some(content) = content {
-                                stroke_counts.push(content.parse()?);
+                                stroke_counts.push(
+                                    content.parse().context(Message::Parsing("stroke_count"))?,
+                                );
                             }
                         }
                         (
@@ -313,8 +358,8 @@ impl<'a> Parser<'a> {
                             S::AttrValue("variant", "var_type", content),
                         ) => {
                             *variant = Some(Variant {
-                                text: content.text.context("Missing variant")?,
-                                ty: content.attr.context("Missing var_type")?,
+                                text: content.text.context(Message::Missing("variant"))?,
+                                ty: content.attr.context(Message::Missing("var_type"))?,
                             });
                         }
                         (
@@ -323,7 +368,10 @@ impl<'a> Parser<'a> {
                             })],
                             S::Text("freq", content),
                         ) => {
-                            *freq = content.map(str::parse).transpose()?;
+                            *freq = content
+                                .map(str::parse)
+                                .transpose()
+                                .context(Message::Parsing("freq"))?;
                         }
                         (
                             [.., S::Misc(Misc {
@@ -331,13 +379,16 @@ impl<'a> Parser<'a> {
                             })],
                             S::Text("jlpt", content),
                         ) => {
-                            *jlpt = content.map(str::parse).transpose()?;
+                            *jlpt = content
+                                .map(str::parse)
+                                .transpose()
+                                .context(Message::Parsing("jlpt"))?;
                         }
                         (
                             [.., S::Misc(Misc { radical_names, .. })],
                             S::Text("rad_name", content),
                         ) => {
-                            radical_names.push(content.context("Missing rad_name")?);
+                            radical_names.push(content.context(Message::Missing("rad_name"))?);
                         }
                         (
                             [.., S::Character(CharacterState {
@@ -352,8 +403,8 @@ impl<'a> Parser<'a> {
                             S::DictionaryReference { base, volume, page },
                         ) => {
                             state.push(DictionaryReference {
-                                text: base.text.context("Missing dic_ref")?,
-                                ty: base.attr.context("Missing dr_type")?,
+                                text: base.text.context(Message::Missing("dic_ref"))?,
+                                ty: base.attr.context(Message::Missing("dr_type"))?,
                                 volume,
                                 page,
                             });
@@ -369,8 +420,8 @@ impl<'a> Parser<'a> {
                             },
                         ) => {
                             state.push(QueryCode {
-                                text: base.text.context("Missing q_code")?,
-                                ty: base.attr.context("Missing qc_type")?,
+                                text: base.text.context(Message::Missing("q_code"))?,
+                                ty: base.attr.context(Message::Missing("qc_type"))?,
                                 skip_misclass,
                             });
                         }
@@ -382,8 +433,8 @@ impl<'a> Parser<'a> {
                             S::AttrValue("reading", "r_type", attr),
                         ) => {
                             readings.push(Reading {
-                                text: attr.text.context("Missing reading")?,
-                                ty: attr.attr.context("Missing r_type")?,
+                                text: attr.text.context(Message::Missing("reading"))?,
+                                ty: attr.attr.context(Message::Missing("r_type"))?,
                             });
                         }
                         (
@@ -391,7 +442,7 @@ impl<'a> Parser<'a> {
                             S::AttrValue("meaning", "m_lang", attr),
                         ) => {
                             meanings.push(Meaning {
-                                text: attr.text.context("Missing reading")?,
+                                text: attr.text.context(Message::Missing("reading"))?,
                                 lang: attr.attr,
                             });
                         }
@@ -415,7 +466,7 @@ impl<'a> Parser<'a> {
                         }
                         ([S::Root(..)], S::Character(state)) => {
                             return Ok(Some(Character {
-                                literal: state.literal.context("Missing literal")?,
+                                literal: state.literal.context(Message::Missing("literal"))?,
                                 code_point: state.code_points,
                                 radical: state.radicals,
                                 misc: state.misc.unwrap_or_default(),
@@ -430,13 +481,16 @@ impl<'a> Parser<'a> {
                             return Ok(None);
                         }
                         _ => {
-                            bail!("Unexpected close tag at {:?}", self.stack.last());
+                            return Err(Message::UnexpectedCloseTag(
+                                format!("{:?}", self.stack.last()).into(),
+                            )
+                            .into());
                         }
                     }
                 }
                 Output::Eof => {
                     if !self.stack.is_empty() {
-                        bail!("Unexpected EOF");
+                        return Err(Message::UnexpectedEof.into());
                     }
 
                     return Ok(None);
@@ -455,7 +509,7 @@ impl<'a> Parser<'a> {
                 return Ok(Output::Eof);
             };
 
-            match token? {
+            match token.context(Message::Tokenizing)? {
                 Token::Text { text } => {
                     if text.as_str().trim().is_empty() {
                         continue;

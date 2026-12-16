@@ -1,11 +1,11 @@
 use std::ops::Deref;
 use std::path::Path;
 
-use crate::error::{Error, ErrorKind};
+use crate::error::{Error, Message};
 
 /// Open the tesseract API, all though it is never supported with the fake implementation.
 pub fn open(_: &str) -> Result<Tesseract, Error> {
-    Err(Error::new(ErrorKind::Unsupported))
+    Err(Error::from(Message::Unsupported))
 }
 
 /// Fake tesseract String.
@@ -37,6 +37,6 @@ impl Tesseract {
         _height: usize,
         _bytes_per_pixel: usize,
     ) -> Result<TesseractString, Error> {
-        Err(Error::new(ErrorKind::Unsupported))
+        Err(Error::from(Message::Unsupported))
     }
 }

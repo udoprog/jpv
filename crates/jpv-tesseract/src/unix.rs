@@ -1,10 +1,11 @@
 use std::ffi::CString;
 use std::path::Path;
 
+use because::Context;
 use libloading::os::unix::Library;
 
 use crate::error::Error;
-use crate::error::ErrorKind::*;
+use crate::error::Message::*;
 use crate::Result;
 
 pub use crate::dynamic::{Tesseract, TesseractString};
@@ -52,7 +53,7 @@ const CANDIDATES: &[&str] = &[
 /// Tesseract finds its own language data, either through `TESSDATA_PREFIX` or
 /// the location it was built with.
 pub fn open(language: &str) -> Result<Tesseract> {
-    let language = CString::new(language)?;
+    let language = CString::new(language).context(NulError)?;
 
     let mut last_error = None;
 
@@ -73,5 +74,8 @@ pub fn open(language: &str) -> Result<Tesseract> {
         };
     }
 
-    Err(Error::new(NotInstalled(last_error)))
+    match last_error {
+        Some(error) => Err(error).context(NotInstalled),
+        None => Err(Error::from(NotInstalled)),
+    }
 }

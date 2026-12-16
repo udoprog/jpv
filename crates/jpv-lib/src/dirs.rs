@@ -2,8 +2,30 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use because::Context;
 use directories::ProjectDirs;
+
+type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// Error raised while locating the project directories.
+#[derive(because::Error)]
+pub struct Error {
+    message: Message,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("Could not figure out base directories")]
+    BaseDirectories,
+    #[message("Could not read data directory")]
+    ReadDataDirectory,
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Io(io::Error),
+}
 
 /// Directories helper.
 pub struct Dirs {
@@ -15,7 +37,7 @@ impl Dirs {
     pub fn open() -> Result<Dirs> {
         Ok(Dirs {
             project_dirs: directories::ProjectDirs::from("se", "tedro", "jpv")
-                .context("Could not figure out base directories")?,
+                .context(Message::BaseDirectories)?,
         })
     }
 
@@ -44,12 +66,12 @@ impl Dirs {
                 return Ok(indexes);
             }
             Err(e) => {
-                return Err(e).context("Could not read data directory");
+                return Err(e).context(Message::ReadDataDirectory);
             }
         };
 
         for e in d {
-            let e = e?;
+            let e = e.context(Message::ReadDataDirectory)?;
             let path = e.path();
 
             if path.extension() != Some("index".as_ref()) {

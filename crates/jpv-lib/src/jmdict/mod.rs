@@ -1,4 +1,4 @@
-pub use self::parser::Parser;
+pub use self::parser::{Error, Parser};
 mod parser;
 
 pub use self::elements::{Entry, OwnedEntry};

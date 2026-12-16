@@ -608,7 +608,7 @@ pub(crate) async fn build(
                 IndexFormat::Kradfile => Input::Kradfile(&data[..]),
             };
 
-            database::build(&*reporter, &shutdown, &name, input)
+            Ok::<_, anyhow::Error>(database::build(&*reporter, &shutdown, &name, input)?)
         }
     })
     .await??;

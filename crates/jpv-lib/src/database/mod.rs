@@ -12,13 +12,12 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{anyhow, ensure, Context, Result};
+use because::Context;
 use fixed_map::Set;
 use musli::storage::Encoding;
 use musli::{Decode, Encode};
 use musli_zerocopy::{swiss, trie, OwnedBuf, Ref, ZeroCopy};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::config::Config;
 use crate::data::Data;
@@ -39,19 +38,61 @@ use self::string_indexer::StringIndexer;
 /// Encoding used for storing database.
 const ENCODING: Encoding = Encoding::new();
 
+type Result<T, E = Error> = core::result::Result<T, E>;
+
 /// An error raised while interacting with the database.
-#[derive(Debug, Error)]
-pub enum IndexOpenError {
-    #[error("Not valid due to magic mismatch")]
+#[derive(because::Error)]
+pub struct Error {
+    message: Message,
+    source: Option<Box<Cause>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("Task shut down")]
+    Shutdown,
+    #[message("Not valid due to magic mismatch")]
     MagicMismatch,
-    #[error("Outdated")]
+    #[message("Outdated")]
     Outdated,
-    #[error("{0}")]
-    Error(
-        #[from]
-        #[source]
-        musli_zerocopy::Error,
-    ),
+    #[message("missing index")]
+    MissingIndex,
+    #[message("Missing entry at {0}")]
+    MissingEntry(u32),
+    #[message("Collecting glosses from multilingual JMdict")]
+    CollectingGlosses,
+    #[message("Parsing JMdict")]
+    ParsingJmdict,
+    #[message("Parsing JMnedict")]
+    ParsingJmnedict,
+    #[message("Parsing KANJIDIC2")]
+    ParsingKanjidic2,
+    #[message("Storing index")]
+    Storing,
+    #[message("Encoding entry")]
+    Encoding,
+    #[message("Decoding entry")]
+    Decoding,
+    #[message("Reading index")]
+    Loading,
+}
+
+#[derive(Debug, because::Source)]
+enum Cause {
+    ZeroCopy(musli_zerocopy::Error),
+    Storage(musli::storage::Error),
+    Jmdict(jmdict::Error),
+    Jmnedict(jmnedict::Error),
+    Kanjidic2(kanjidic2::Error),
+    Nested(Error),
+}
+
+fn check_shutdown(shutdown: &Token) -> Result<()> {
+    if shutdown.is_set() {
+        return Err(Error::from(Message::Shutdown));
+    }
+
+    Ok(())
 }
 
 /// Used for diagnostics to indicate where a dictionary was loaded from.
@@ -322,8 +363,8 @@ fn collect_extra_senses<'a>(
     let mut extra = HashMap::<_, Vec<_>>::new();
     let mut parser = jmdict::Parser::new(input);
 
-    while let Some(entry) = parser.parse()? {
-        ensure!(!shutdown.is_set(), "Task shut down");
+    while let Some(entry) = parser.parse().context(Message::CollectingGlosses)? {
+        check_shutdown(shutdown)?;
 
         for sense in entry.senses {
             let gloss = sense
@@ -365,10 +406,14 @@ pub fn build(
 ) -> Result<OwnedBuf> {
     let mut buf = OwnedBuf::new();
 
-    let header = buf.store_uninit::<stored::GlobalHeader>()?;
-    let index = buf.store_uninit::<stored::IndexHeader>()?;
+    let header = buf
+        .store_uninit::<stored::GlobalHeader>()
+        .context(Message::Storing)?;
+    let index = buf
+        .store_uninit::<stored::IndexHeader>()
+        .context(Message::Storing)?;
 
-    let name = buf.store_unsized(name)?;
+    let name = buf.store_unsized(name).context(Message::Storing)?;
 
     let mut output = Vec::new();
     let mut lookup = Vec::new();
@@ -411,8 +456,8 @@ pub fn build(
         Input::Jmdict { jmdict, .. } => {
             let mut jmdict = jmdict::Parser::new(jmdict);
 
-            while let Some(mut entry) = jmdict.parse()? {
-                ensure!(!shutdown.is_set(), "Task shut down");
+            while let Some(mut entry) = jmdict.parse().context(Message::ParsingJmdict)? {
+                check_shutdown(shutdown)?;
 
                 // Entries only in the multilingual file are dropped, since
                 // the source with examples has every entry with an English
@@ -428,9 +473,11 @@ pub fn build(
                 count += 1;
 
                 output.clear();
-                ENCODING.to_writer(&mut output, &entry)?;
+                ENCODING
+                    .to_writer(&mut output, &entry)
+                    .context(Message::Encoding)?;
 
-                let entry_ref = buf.store_slice(&output)?.offset() as u32;
+                let entry_ref = buf.store_slice(&output).context(Message::Storing)?.offset() as u32;
                 phrases.push(entry_ref);
 
                 by_sequence.insert(
@@ -494,8 +541,8 @@ pub fn build(
         Input::Kanjidic2(input) => {
             let mut kanjidic2 = kanjidic2::Parser::new(input);
 
-            while let Some(c) = kanjidic2.parse()? {
-                ensure!(!shutdown.is_set(), "Task shut down");
+            while let Some(c) = kanjidic2.parse().context(Message::ParsingKanjidic2)? {
+                check_shutdown(shutdown)?;
 
                 if count % 1000 == 0 {
                     reporter.instrument_progress(1000);
@@ -504,9 +551,11 @@ pub fn build(
                 count += 1;
 
                 output.clear();
-                ENCODING.to_writer(&mut output, &c)?;
+                ENCODING
+                    .to_writer(&mut output, &c)
+                    .context(Message::Encoding)?;
 
-                let kanji_ref = buf.store_slice(&output)?.offset() as u32;
+                let kanji_ref = buf.store_slice(&output).context(Message::Storing)?.offset() as u32;
                 kanji.push(kanji_ref);
 
                 kanji_literals.insert(c.literal, kanji_ref);
@@ -557,8 +606,8 @@ pub fn build(
         Input::Jmnedict(input) => {
             let mut jmnedict = jmnedict::Parser::new(input);
 
-            while let Some(entry) = jmnedict.next()? {
-                ensure!(!shutdown.is_set(), "Task shut down");
+            while let Some(entry) = jmnedict.next().context(Message::ParsingJmnedict)? {
+                check_shutdown(shutdown)?;
 
                 if count % 1000 == 0 {
                     reporter.instrument_progress(1000);
@@ -567,9 +616,11 @@ pub fn build(
                 count += 1;
 
                 output.clear();
-                ENCODING.to_writer(&mut output, &entry)?;
+                ENCODING
+                    .to_writer(&mut output, &entry)
+                    .context(Message::Encoding)?;
 
-                let name_ref = buf.store_slice(&output)?.offset() as u32;
+                let name_ref = buf.store_slice(&output).context(Message::Storing)?.offset() as u32;
 
                 for kanji in entry.kanji.iter().copied() {
                     lookup.push((
@@ -593,7 +644,7 @@ pub fn build(
             let mut parser = kradfile::Parser::new(data);
 
             while let Some(entry) = parser.parse() {
-                ensure!(!shutdown.is_set(), "Task shut down");
+                check_shutdown(shutdown)?;
 
                 if count % 1000 == 0 {
                     reporter.instrument_progress(1000);
@@ -602,9 +653,12 @@ pub fn build(
                 count += 1;
 
                 output.clear();
-                ENCODING.to_writer(&mut output, &entry)?;
+                ENCODING
+                    .to_writer(&mut output, &entry)
+                    .context(Message::Encoding)?;
 
-                let radicals_ref = buf.store_slice(&output)?.offset() as u32;
+                let radicals_ref =
+                    buf.store_slice(&output).context(Message::Storing)?.offset() as u32;
                 input_radicals.insert(entry.kanji, radicals_ref);
 
                 for radical in entry.radicals {
@@ -617,8 +671,8 @@ pub fn build(
         }
     }
 
-    let phrases = buf.store_slice(&phrases)?;
-    let kanji = buf.store_slice(&kanji)?;
+    let phrases = buf.store_slice(&phrases).context(Message::Storing)?;
+    let kanji = buf.store_slice(&kanji).context(Message::Storing)?;
 
     reporter.instrument_end(count);
 
@@ -636,13 +690,15 @@ pub fn build(
         reporter.instrument_start(module_path!(), &"Inserting strings", Some(lookup.len()));
 
         for (index, (key, id)) in lookup.iter().enumerate() {
-            ensure!(!shutdown.is_set(), "Task shut down");
+            check_shutdown(shutdown)?;
 
             if index % 100_000 == 0 {
                 reporter.instrument_progress(100_000);
             }
 
-            let s = indexer.store(&mut buf, key.as_ref())?;
+            let s = indexer
+                .store(&mut buf, key.as_ref())
+                .context(Message::Storing)?;
             readings2.push((s, *id));
         }
 
@@ -652,7 +708,9 @@ pub fn build(
             let mut output = HashMap::new();
 
             for (key, value) in kanji_literals {
-                let s = indexer.store(&mut buf, key.as_ref())?;
+                let s = indexer
+                    .store(&mut buf, key.as_ref())
+                    .context(Message::Storing)?;
                 output.insert(s, value);
             }
 
@@ -663,7 +721,7 @@ pub fn build(
             let mut output = HashMap::new();
 
             for (key, value) in &input_radicals {
-                let s = indexer.store(&mut buf, key)?;
+                let s = indexer.store(&mut buf, key).context(Message::Storing)?;
                 output.insert(s, *value);
             }
 
@@ -674,7 +732,7 @@ pub fn build(
             let mut output = HashMap::new();
 
             for (key, values) in &input_radicals_to_kanji {
-                let s = indexer.store(&mut buf, key)?;
+                let s = indexer.store(&mut buf, key).context(Message::Storing)?;
                 output.insert(s, values);
             }
 
@@ -701,21 +759,21 @@ pub fn build(
             reporter.instrument_progress(100000);
         }
 
-        ensure!(!shutdown.is_set(), "Task shut down");
-        lookup.insert(&buf, key, id)?;
+        check_shutdown(shutdown)?;
+        lookup.insert(&buf, key, id).context(Message::Storing)?;
     }
 
     reporter.instrument_end(step_len);
 
     reporter.instrument_start(module_path!(), &"Saving index", None);
 
-    let lookup = lookup.build(&mut buf)?;
+    let lookup = lookup.build(&mut buf).context(Message::Storing)?;
 
     let by_pos = {
         let mut entries = Vec::new();
 
         for (key, set) in by_pos.into_iter() {
-            ensure!(!shutdown.is_set(), "Task shut down");
+            check_shutdown(shutdown)?;
 
             let mut values = Vec::new();
 
@@ -724,22 +782,22 @@ pub fn build(
             }
 
             values.sort();
-            let set = buf.store_slice(&values)?;
+            let set = buf.store_slice(&values).context(Message::Storing)?;
             entries.push((key, set));
         }
 
         tracing::info!("Storing by_pos: {}...", entries.len());
-        swiss::store_map(&mut buf, entries)?
+        swiss::store_map(&mut buf, entries).context(Message::Storing)?
     };
 
     let by_kanji_literal = {
         tracing::info!("Storing by_kanji_literal: {}...", by_kanji_literal.len());
-        swiss::store_map(&mut buf, by_kanji_literal)?
+        swiss::store_map(&mut buf, by_kanji_literal).context(Message::Storing)?
     };
 
     let radicals = {
         tracing::info!("Storing radicals: {}...", radicals.len());
-        swiss::store_map(&mut buf, radicals)?
+        swiss::store_map(&mut buf, radicals).context(Message::Storing)?
     };
 
     let radicals_to_kanji = {
@@ -748,35 +806,39 @@ pub fn build(
         let mut intermediate = Vec::new();
 
         for (key, values) in radicals_to_kanji {
-            let values = buf.store_slice(values)?;
+            let values = buf.store_slice(values).context(Message::Storing)?;
             intermediate.push((key, values));
         }
 
-        swiss::store_map(&mut buf, intermediate)?
+        swiss::store_map(&mut buf, intermediate).context(Message::Storing)?
     };
 
     let by_sequence = {
         tracing::info!("Storing by_sequence: {}...", by_sequence.len());
-        swiss::store_map(&mut buf, by_sequence)?
+        swiss::store_map(&mut buf, by_sequence).context(Message::Storing)?
     };
 
-    buf.load_uninit_mut(index)?.write(&stored::IndexHeader {
-        name,
-        lookup,
-        by_pos,
-        by_kanji_literal,
-        radicals,
-        radicals_to_kanji,
-        by_sequence,
-        phrases,
-        kanji,
-    });
+    buf.load_uninit_mut(index)
+        .context(Message::Storing)?
+        .write(&stored::IndexHeader {
+            name,
+            lookup,
+            by_pos,
+            by_kanji_literal,
+            radicals,
+            radicals_to_kanji,
+            by_sequence,
+            phrases,
+            kanji,
+        });
 
-    buf.load_uninit_mut(header)?.write(&stored::GlobalHeader {
-        magic: DATABASE_MAGIC,
-        version: DATABASE_VERSION,
-        index: index.assume_init(),
-    });
+    buf.load_uninit_mut(header)
+        .context(Message::Storing)?
+        .write(&stored::GlobalHeader {
+            magic: DATABASE_MAGIC,
+            version: DATABASE_VERSION,
+            index: index.assume_init(),
+        });
 
     reporter.instrument_end(0);
     Ok(buf)
@@ -953,38 +1015,45 @@ impl Index {
     ///
     /// This returns `Ok(None)` if the database is incompatible with the current
     /// version.
-    pub fn open(data: Data) -> Result<Self, IndexOpenError> {
+    pub fn open(data: Data) -> Result<Self> {
         let buf = data.as_buf();
-        let header = buf.load(Ref::<stored::GlobalHeader>::zero())?;
+        let header = buf
+            .load(Ref::<stored::GlobalHeader>::zero())
+            .context(Message::Loading)?;
 
         if header.magic != DATABASE_MAGIC {
-            return Err(IndexOpenError::MagicMismatch);
+            return Err(Error::from(Message::MagicMismatch));
         }
 
         if header.version != DATABASE_VERSION {
-            return Err(IndexOpenError::Outdated);
+            return Err(Error::from(Message::Outdated));
         }
 
-        let header = *buf.load(header.index)?;
+        let header = *buf.load(header.index).context(Message::Loading)?;
         Ok(Self { header, data })
     }
 
     /// Load the name of the index.
     pub fn name(&self) -> Result<&str> {
-        Ok(self.data.as_buf().load(self.header.name)?)
+        self.data
+            .as_buf()
+            .load(self.header.name)
+            .context(Message::Loading)
     }
 
     /// Get an entry from the database.
     fn entry_at(&self, id: Id) -> Result<Entry<'_>> {
         let Some(bytes) = self.data.as_buf().get(id.offset as usize..) else {
-            return Err(anyhow!("Missing entry at {}", id.offset));
+            return Err(Error::from(Message::MissingEntry(id.offset)));
         };
 
         Ok(match id.source {
-            Source::Kanji { .. } => Entry::Kanji(ENCODING.decode(bytes)?),
-            Source::Name { .. } => Entry::Name(ENCODING.decode(bytes)?),
+            Source::Kanji { .. } => {
+                Entry::Kanji(ENCODING.decode(bytes).context(Message::Decoding)?)
+            }
+            Source::Name { .. } => Entry::Name(ENCODING.decode(bytes).context(Message::Decoding)?),
             Source::Phrase { .. } | Source::Inflection { .. } => {
-                Entry::Phrase(ENCODING.decode(bytes)?)
+                Entry::Phrase(ENCODING.decode(bytes).context(Message::Decoding)?)
             }
         })
     }
@@ -1010,7 +1079,7 @@ impl Database {
                 Ok(index) => index,
                 Err(error) => {
                     log::error!("Failed to load index from {location}");
-                    log::error!("Caused by: {}", error);
+                    log::error!("Caused by: {error:#}");
                     continue;
                 }
             };
@@ -1034,7 +1103,14 @@ impl Database {
         let mut output = HashSet::with_capacity(self.indexes.len());
 
         for index in self.indexes.iter() {
-            output.insert(index.data.as_buf().load(index.header.name)?.to_owned());
+            output.insert(
+                index
+                    .data
+                    .as_buf()
+                    .load(index.header.name)
+                    .context(Message::Loading)?
+                    .to_owned(),
+            );
         }
 
         output.extend(self.disabled.iter().cloned());
@@ -1046,7 +1122,12 @@ impl Database {
         let mut output = Vec::new();
 
         for (index, d) in self.indexes.iter().enumerate() {
-            let Some(pos) = d.header.by_sequence.get(d.data.as_buf(), &sequence)? else {
+            let Some(pos) = d
+                .header
+                .by_sequence
+                .get(d.data.as_buf(), &sequence)
+                .context(Message::Loading)?
+            else {
                 continue;
             };
 
@@ -1061,22 +1142,27 @@ impl Database {
         let i = self
             .indexes
             .get(id.index as usize)
-            .context("missing index")?;
+            .context(Message::MissingIndex)?;
         i.entry_at(id)
     }
 
     /// Get kanji by character.
     pub fn literal_to_kanji(&self, literal: &str) -> Result<Option<kanjidic2::Character<'_>>> {
         for d in self.indexes.iter() {
-            let Some(index) = d.header.by_kanji_literal.get(d.data.as_buf(), literal)? else {
+            let Some(index) = d
+                .header
+                .by_kanji_literal
+                .get(d.data.as_buf(), literal)
+                .context(Message::Loading)?
+            else {
                 continue;
             };
 
             let Some(bytes) = d.data.as_buf().get(*index as usize..) else {
-                return Err(anyhow!("Missing entry at {}", *index));
+                return Err(Error::from(Message::MissingEntry(*index)));
             };
 
-            return Ok(Some(ENCODING.decode(bytes)?));
+            return Ok(Some(ENCODING.decode(bytes).context(Message::Decoding)?));
         }
 
         Ok(None)
@@ -1085,15 +1171,20 @@ impl Database {
     /// Get radicals by character.
     pub fn literal_to_radicals(&self, literal: &str) -> Result<Option<kradfile::Entry<'_>>> {
         for d in self.indexes.iter() {
-            let Some(index) = d.header.radicals.get(d.data.as_buf(), literal)? else {
+            let Some(index) = d
+                .header
+                .radicals
+                .get(d.data.as_buf(), literal)
+                .context(Message::Loading)?
+            else {
                 continue;
             };
 
             let Some(bytes) = d.data.as_buf().get(*index as usize..) else {
-                return Err(anyhow!("Missing entry at {}", *index));
+                return Err(Error::from(Message::MissingEntry(*index)));
             };
 
-            return Ok(Some(ENCODING.decode(bytes)?));
+            return Ok(Some(ENCODING.decode(bytes).context(Message::Decoding)?));
         }
 
         Ok(None)
@@ -1102,15 +1193,20 @@ impl Database {
     /// Get identifier by sequence.
     pub fn sequence_to_entry(&self, sequence: u32) -> Result<Option<jmdict::Entry<'_>>> {
         for d in self.indexes.iter() {
-            let Some(pos) = d.header.by_sequence.get(d.data.as_buf(), &sequence)? else {
+            let Some(pos) = d
+                .header
+                .by_sequence
+                .get(d.data.as_buf(), &sequence)
+                .context(Message::Loading)?
+            else {
                 continue;
             };
 
             let Some(bytes) = d.data.as_buf().get(pos.offset as usize..) else {
-                return Err(anyhow!("Missing entry at {}", pos.offset));
+                return Err(Error::from(Message::MissingEntry(pos.offset)));
             };
 
-            return Ok(Some(ENCODING.decode(bytes)?));
+            return Ok(Some(ENCODING.decode(bytes).context(Message::Decoding)?));
         }
 
         Ok(None)
@@ -1127,7 +1223,12 @@ impl Database {
             unique.clear();
 
             for pos in pos.iter() {
-                if let Some(by_pos) = d.header.by_pos.get(d.data.as_buf(), &pos)? {
+                if let Some(by_pos) = d
+                    .header
+                    .by_pos
+                    .get(d.data.as_buf(), &pos)
+                    .context(Message::Loading)?
+                {
                     if first {
                         first = false;
                         unique.extend(by_pos.iter());
@@ -1140,7 +1241,7 @@ impl Database {
 
             for &by_pos in unique.iter() {
                 tracing::trace!(?by_pos);
-                let pos = d.data.as_buf().load(by_pos)?;
+                let pos = d.data.as_buf().load(by_pos).context(Message::Loading)?;
                 output.push(self.convert_id(index, stored::Id::phrase(pos.offset, pos.reading))?);
             }
         }
@@ -1156,13 +1257,13 @@ impl Database {
 
         for (index, d) in self.indexes.iter().enumerate() {
             for result in d.header.phrases.iter() {
-                let id = *d.data.as_buf().load(result)?;
+                let id = *d.data.as_buf().load(result).context(Message::Loading)?;
                 let id = stored::Id::phrase(id, PhraseIndex::Entry);
                 output.push(self.convert_id(index, id)?);
             }
 
             for result in d.header.kanji.iter() {
-                let id = *d.data.as_buf().load(result)?;
+                let id = *d.data.as_buf().load(result).context(Message::Loading)?;
                 let id = stored::Id::kanji(id, KanjiIndex::Entry);
                 output.push(self.convert_id(index, id)?);
             }
@@ -1179,7 +1280,7 @@ impl Database {
         if query.chars().all(|c| matches!(c, '*' | '＊')) {
             for (index, d) in self.indexes.iter().enumerate() {
                 for result in d.header.phrases.iter() {
-                    let id = *d.data.as_buf().load(result)?;
+                    let id = *d.data.as_buf().load(result).context(Message::Loading)?;
                     let id = stored::Id::phrase(id, PhraseIndex::Entry);
                     output.push(self.convert_id(index, id)?);
                 }
@@ -1190,7 +1291,12 @@ impl Database {
 
         let Some((prefix, suffix)) = query.split_once(['*', '＊']) else {
             for (n, d) in self.indexes.iter().enumerate() {
-                if let Some(lookup) = d.header.lookup.get(d.data.as_buf(), query)? {
+                if let Some(lookup) = d
+                    .header
+                    .lookup
+                    .get(d.data.as_buf(), query)
+                    .context(Message::Loading)?
+                {
                     for id in lookup {
                         output.push(self.convert_id(n, *id)?);
                     }
@@ -1220,7 +1326,7 @@ impl Database {
 
         for (n, d) in self.indexes.iter().enumerate() {
             'outer: for id in d.header.lookup.iter_in(d.data.as_buf(), prefix) {
-                let (string, id) = id?;
+                let (string, id) = id.context(Message::Loading)?;
 
                 let Some(mut rest) = string.strip_prefix(prefix.as_bytes()) else {
                     continue;
@@ -1309,7 +1415,12 @@ impl Database {
 
         for (dict, dict_stems) in by_dictionary {
             for (index, d) in self.indexes.iter().enumerate() {
-                let Some(lookup) = d.header.lookup.get(d.data.as_buf(), dict)? else {
+                let Some(lookup) = d
+                    .header
+                    .lookup
+                    .get(d.data.as_buf(), dict)
+                    .context(Message::Loading)?
+                else {
                     continue;
                 };
 
@@ -1334,9 +1445,9 @@ impl Database {
         for ((index, offset), entry_stems) in candidates {
             let d = &self.indexes[index];
             let Some(bytes) = d.data.as_buf().get(offset as usize..) else {
-                return Err(anyhow!("Missing entry at {offset}"));
+                return Err(Error::from(Message::MissingEntry(offset)));
             };
-            let entry: jmdict::Entry<'_> = ENCODING.decode(bytes)?;
+            let entry: jmdict::Entry<'_> = ENCODING.decode(bytes).context(Message::Decoding)?;
 
             for (reading, inflection) in inflection::match_stems(entry_stems, &entry) {
                 f(index, offset, &entry, reading, inflection);
@@ -1506,7 +1617,8 @@ impl Database {
                 let Some(lookup) = d
                     .header
                     .lookup
-                    .get(d.data.as_buf(), c.encode_utf8(&mut [0; 4]))?
+                    .get(d.data.as_buf(), c.encode_utf8(&mut [0; 4]))
+                    .context(Message::Loading)?
                 else {
                     continue;
                 };
@@ -1541,7 +1653,12 @@ impl Database {
             let prefix = it.as_str();
 
             for (index, d) in self.indexes.iter().enumerate() {
-                let Some(values) = d.header.lookup.get(d.data.as_buf(), prefix)? else {
+                let Some(values) = d
+                    .header
+                    .lookup
+                    .get(d.data.as_buf(), prefix)
+                    .context(Message::Loading)?
+                else {
                     continue;
                 };
 

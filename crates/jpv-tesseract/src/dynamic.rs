@@ -13,10 +13,11 @@ use std::slice;
 use std::str;
 use std::sync::Arc;
 
+use because::Context;
 use libloading::Library;
 
 use crate::error::Error;
-use crate::error::ErrorKind::*;
+use crate::error::Message::*;
 use crate::Result;
 
 #[repr(transparent)]
@@ -56,10 +57,7 @@ impl Api {
         macro_rules! symbol {
             ($name:literal) => {
                 *lib.get(concat!($name, "\0").as_bytes())
-                    .map_err(|error| MissingSymbol {
-                        error,
-                        symbol: $name,
-                    })?
+                    .context(MissingSymbol($name))?
             };
         }
 
@@ -95,7 +93,7 @@ pub(crate) unsafe fn open(
     let base = (inner.tess_base_api_create)();
 
     if base.is_null() {
-        return Err(Error::new(Create));
+        return Err(Error::from(Create));
     }
 
     // Constructed before initialization so that the base API is deleted if it
@@ -105,7 +103,7 @@ pub(crate) unsafe fn open(
     let tessdata = tessdata.map_or(ptr::null(), CStr::as_ptr);
 
     if (tesseract.inner.tess_base_api_init3)(tesseract.base, tessdata, language.as_ptr()) != 0 {
-        return Err(Error::new(Initialize(
+        return Err(Error::from(Initialize(
             language.to_string_lossy().into_owned().into(),
         )));
     }
@@ -168,24 +166,24 @@ impl Tesseract {
         bytes_per_pixel: usize,
     ) -> Result<TesseractString, Error> {
         if bytes_per_pixel == 0 {
-            return Err(Error::new(IllegalBytesPerPixel));
+            return Err(Error::from(IllegalBytesPerPixel));
         }
 
         let bytes_per_line = width
             .checked_mul(bytes_per_pixel)
-            .ok_or(IllegalBytesPerPixel)?;
+            .context(IllegalBytesPerPixel)?;
 
         if bytes_per_line
             .checked_mul(height)
             .is_none_or(|len| len > frame_data.len())
         {
-            return Err(Error::new(ImageTooSmall));
+            return Err(Error::from(ImageTooSmall));
         }
 
-        let width = c_int::try_from(width)?;
-        let height = c_int::try_from(height)?;
-        let bytes_per_pixel = c_int::try_from(bytes_per_pixel)?;
-        let bytes_per_line = c_int::try_from(bytes_per_line)?;
+        let width = c_int::try_from(width).context(TryFromIntError)?;
+        let height = c_int::try_from(height).context(TryFromIntError)?;
+        let bytes_per_pixel = c_int::try_from(bytes_per_pixel).context(TryFromIntError)?;
+        let bytes_per_line = c_int::try_from(bytes_per_line).context(TryFromIntError)?;
 
         unsafe {
             (self.inner.tess_base_api_set_image)(
@@ -206,7 +204,7 @@ impl Tesseract {
             let base = (self.inner.tess_base_api_get_utf8_text)(self.base);
 
             if base.is_null() {
-                return Err(Error::new(Recognize));
+                return Err(Error::from(Recognize));
             }
 
             let bytes = CStr::from_ptr(base).to_bytes();
@@ -221,7 +219,7 @@ impl Tesseract {
             };
 
             if !valid {
-                return Err(Error::new(InvalidUtf8));
+                return Err(Error::from(InvalidUtf8));
             }
 
             Ok(string)

@@ -13,7 +13,7 @@ categories = ["development-tools"]
 publish = false
 
 [dependencies]
-thiserror = "2.0.0"
+because = "0.2.2"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 libloading = "0.9.0"

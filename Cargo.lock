@@ -1902,6 +1902,7 @@ name = "jpv-lib"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "because",
  "borrowme",
  "directories",
  "encoding_rs",
@@ -1914,7 +1915,6 @@ dependencies = [
  "relative-path",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "xmlparser",
@@ -1924,8 +1924,8 @@ dependencies = [
 name = "jpv-tesseract"
 version = "0.0.0"
 dependencies = [
+ "because",
  "libloading",
- "thiserror 2.0.21",
  "winctx",
 ]
 

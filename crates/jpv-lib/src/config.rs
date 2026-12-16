@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::Result;
+use because::Context;
 use musli::{Decode, Encode};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::Dirs;
 
@@ -28,10 +30,28 @@ const KRADFILE_URL: &str = "http://ftp.edrdg.org/pub/Nihongo/kradfile.gz";
 const KRADFILE_HELP: &str = "https://www.edrdg.org/krad/kradinf.html";
 const KRADFILE_DESCRIPTION: &str = "Radicals from KRADFILE";
 
-#[derive(Debug, Error)]
-#[error("Invalid index format")]
-#[non_exhaustive]
-pub struct IndexFormatError;
+/// Error raised when loading the configuration or parsing its values.
+#[derive(because::Error)]
+pub struct Error {
+    message: Message,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("Invalid index format")]
+    InvalidIndexFormat,
+    #[message("Reading {0}")]
+    Reading(PathBuf),
+    #[message("Parsing {0}")]
+    Parsing(PathBuf),
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Io(io::Error),
+    Toml(toml::de::Error),
+}
 
 #[derive(
     Debug,
@@ -136,7 +156,7 @@ impl IndexFormat {
 }
 
 impl FromStr for IndexFormat {
-    type Err = IndexFormatError;
+    type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
@@ -144,7 +164,7 @@ impl FromStr for IndexFormat {
             "jmnedict" => Ok(Self::Jmnedict),
             "kanjidic2" => Ok(Self::Kanjidic2),
             "kradfile" => Ok(Self::Kradfile),
-            _ => Err(IndexFormatError),
+            _ => Err(Error::from(Message::InvalidIndexFormat)),
         }
     }
 }
@@ -225,12 +245,13 @@ fn default_ocr() -> bool {
 }
 
 impl Config {
-    pub fn load(dirs: &Dirs) -> Result<Self> {
+    pub fn load(dirs: &Dirs) -> Result<Self, Error> {
         let config_path = dirs.config_path();
 
         let mut config = if config_path.exists() {
-            let data = std::fs::read_to_string(&config_path)?;
-            toml::from_str(&data)?
+            let data = fs::read_to_string(&config_path)
+                .with_context(|| Message::Reading(config_path.clone()))?;
+            toml::from_str(&data).with_context(|| Message::Parsing(config_path.clone()))?
         } else {
             Self::default()
         };

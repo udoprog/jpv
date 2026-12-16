@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use because::Context;
 use relative_path::RelativePathBuf;
 use xmlparser::{ElementEnd, Token, Tokenizer};
 
@@ -46,6 +46,63 @@ struct EntryBuilder<'a> {
     translations: Vec<Translation<'a>>,
 }
 
+type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// Error raised while parsing JMnedict.
+#[derive(because::Error)]
+pub struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+#[message("{path}: {kind}")]
+struct Message {
+    path: Box<str>,
+    kind: Kind,
+}
+
+#[derive(because::Message)]
+enum Kind {
+    #[message("Expected token")]
+    ExpectedToken,
+    #[message("Tokenizing XML")]
+    Tokenizing,
+    #[message("Duplicate elements")]
+    DuplicateElements,
+    #[message("Unsupported open element: {0}")]
+    UnsupportedOpenElement(Box<str>),
+    #[message("Expected close element `{expected}` but got `{actual}`")]
+    ExpectedCloseElement {
+        expected: &'static str,
+        actual: Box<str>,
+    },
+    #[message("Missing state")]
+    MissingState,
+    #[message("Missing sequence")]
+    MissingSequence,
+    #[message("Invalid sequence")]
+    InvalidSequence,
+    #[message("Missing text")]
+    MissingText,
+    #[message("Missing name type")]
+    MissingNameType,
+    #[message("Unexpected close element: {0}")]
+    UnexpectedCloseElement(Box<str>),
+    #[message("Unsupported name type: {0}")]
+    UnsupportedNameType(Box<str>),
+    #[message("Unexpected text: {0}")]
+    UnexpectedText(Box<str>),
+    #[message("Unsupported token: {0}")]
+    UnsupportedToken(Box<str>),
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Xml(xmlparser::Error),
+}
+
 pub struct Parser<'a> {
     stack: Vec<State<'a>>,
     path: RelativePathBuf,
@@ -62,6 +119,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn message(&self, kind: Kind) -> Message {
+        Message {
+            path: self.path.as_str().into(),
+            kind,
+        }
+    }
+
+    fn error(&self, kind: Kind) -> Error {
+        Error::from(self.message(kind))
+    }
+
     /// Get the next parsed name.
     pub(crate) fn next(&mut self) -> Result<Option<Entry<'a>>> {
         loop {
@@ -70,15 +138,15 @@ impl<'a> Parser<'a> {
                     return Ok(None);
                 }
 
-                bail!("{}: Expected token", self.path);
+                return Err(self.error(Kind::ExpectedToken));
             };
 
-            let token = token?;
+            let token = token.with_context(|| self.message(Kind::Tokenizing))?;
 
             macro_rules! set_option {
                 ($target:expr, $value:expr) => {
                     if $target.is_some() {
-                        bail!("{}: Duplicate elements", self.path);
+                        return Err(self.error(Kind::DuplicateElements));
                     }
 
                     *$target = $value;
@@ -132,7 +200,7 @@ impl<'a> Parser<'a> {
                                 .push(State::Translation(TranslationBuilder::default()));
                         }
                         (_, element) => {
-                            bail!("{}: Unsupported open element: {}", self.path, element);
+                            return Err(self.error(Kind::UnsupportedOpenElement(element.into())));
                         }
                     }
 
@@ -149,24 +217,23 @@ impl<'a> Parser<'a> {
                         ($name:expr) => {
                             if let Some(actual) = actual {
                                 if actual != $name {
-                                    bail!(
-                                        "{}: Expected close element `{}` but got `{actual}`",
-                                        self.path,
-                                        $name
-                                    );
+                                    return Err(self.error(Kind::ExpectedCloseElement {
+                                        expected: $name,
+                                        actual: actual.into(),
+                                    }));
                                 }
                             }
                         };
                     }
 
                     let Some(top) = self.stack.pop() else {
-                        bail!("{}: Missing state", self.path);
+                        return Err(self.error(Kind::MissingState));
                     };
 
                     match (&mut self.stack[..], top) {
                         ([State::Root], State::Entry(entry)) => {
                             let Some(sequence) = entry.sequence else {
-                                bail!("{}: Missing sequence", self.path);
+                                return Err(self.error(Kind::MissingSequence));
                             };
 
                             self.path.pop();
@@ -183,7 +250,7 @@ impl<'a> Parser<'a> {
                             expect_close!("ent_seq");
 
                             let Ok(value) = value.map(str::parse).transpose() else {
-                                bail!("{}: Invalid sequence", self.path);
+                                return Err(self.error(Kind::InvalidSequence));
                             };
 
                             set_option!(&mut entry.sequence, value);
@@ -192,7 +259,7 @@ impl<'a> Parser<'a> {
                             expect_close!("k_ele");
 
                             let Some(value) = value else {
-                                bail!("{}: Missing text", self.path)
+                                return Err(self.error(Kind::MissingText));
                             };
 
                             entry.kanji.push(value);
@@ -205,7 +272,7 @@ impl<'a> Parser<'a> {
                             expect_close!("r_ele");
 
                             let Some(text) = value.text else {
-                                bail!("{}: Missing text", self.path)
+                                return Err(self.error(Kind::MissingText));
                             };
 
                             entry.reading.push(Reading {
@@ -235,7 +302,7 @@ impl<'a> Parser<'a> {
                             expect_close!("name_type");
 
                             let Some(value) = value else {
-                                bail!("{}: Missing name type", self.path);
+                                return Err(self.error(Kind::MissingNameType));
                             };
 
                             entry.name_types.push(value);
@@ -244,7 +311,7 @@ impl<'a> Parser<'a> {
                             expect_close!("trans_det");
 
                             let Some(text) = value.text else {
-                                bail!("{}: Missing text", self.path)
+                                return Err(self.error(Kind::MissingText));
                             };
 
                             entry.translations.push(Translation {
@@ -256,7 +323,9 @@ impl<'a> Parser<'a> {
                             expect_close!("JMnedict");
                         }
                         (_, top) => {
-                            bail!("{}: Unexpected close element: {top:?}", self.path);
+                            return Err(
+                                self.error(Kind::UnexpectedCloseElement(format!("{top:?}").into()))
+                            );
                         }
                     }
 
@@ -275,7 +344,7 @@ impl<'a> Parser<'a> {
                         }
                         [.., State::NameType(value)] => {
                             let Some(name_type) = NameType::parse(text) else {
-                                bail!("{}: Unsupported name type: {text}", self.path);
+                                return Err(self.error(Kind::UnsupportedNameType(text.into())));
                             };
 
                             set_option!(value, Some(name_type));
@@ -284,12 +353,12 @@ impl<'a> Parser<'a> {
                             set_option!(&mut translation.text, Some(text));
                         }
                         _ => {
-                            bail!("{}: Unexpected text: {text}", self.path);
+                            return Err(self.error(Kind::UnexpectedText(text.into())));
                         }
                     }
                 }
                 token => {
-                    bail!("{}: Unsupported token: {:?}", self.path, token);
+                    return Err(self.error(Kind::UnsupportedToken(format!("{token:?}").into())));
                 }
             }
         }

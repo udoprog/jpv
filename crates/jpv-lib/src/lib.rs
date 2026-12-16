@@ -35,7 +35,7 @@ pub mod data;
 pub mod api;
 
 pub use self::dirs::Dirs;
-mod dirs;
+pub mod dirs;
 
 mod concat;
 pub use self::concat::Concat;

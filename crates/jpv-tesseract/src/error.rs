@@ -5,94 +5,79 @@ use std::num::TryFromIntError;
 #[cfg(windows)]
 use std::path::Path;
 
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
+/// Error raised by tesseract.
+#[derive(because::Error)]
 pub struct Error {
-    kind: ErrorKind,
+    message: Message,
+    source: Option<Box<Source>>,
 }
 
-impl Error {
-    pub(crate) fn new<K>(kind: K) -> Self
-    where
-        ErrorKind: From<K>,
-    {
-        Self { kind: kind.into() }
-    }
-}
-
-impl<K> From<K> for Error
-where
-    ErrorKind: From<K>,
-{
-    #[inline]
-    fn from(value: K) -> Self {
-        Self::new(value)
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ErrorKind {
-    #[error("String is not null terminated")]
-    NulError(
-        #[from]
-        #[source]
-        NulError,
-    ),
-    #[error("Failed integer conversion")]
-    TryFromIntError(
-        #[from]
-        #[source]
-        TryFromIntError,
-    ),
-    #[error("Failed to create the tesseract API")]
+#[derive(because::Message)]
+pub(crate) enum Message {
+    #[message("String is not null terminated")]
+    NulError,
+    #[message("Failed integer conversion")]
+    TryFromIntError,
+    #[message("Failed to create the tesseract API")]
     #[cfg(any(unix, windows))]
     Create,
-    #[error("Failed to initialize tesseract for language `{0}`, is its language data installed?")]
+    #[message(
+        "Failed to initialize tesseract for language `{0}`, is its language data installed?"
+    )]
     #[cfg(any(unix, windows))]
     Initialize(Box<str>),
-    #[error("Bytes per pixel must be a smaller non-zero multiple of width")]
+    #[message("Bytes per pixel must be a smaller non-zero multiple of width")]
     #[cfg(any(unix, windows))]
     IllegalBytesPerPixel,
-    #[error("Image data is smaller than its dimensions")]
+    #[message("Image data is smaller than its dimensions")]
     #[cfg(any(unix, windows))]
     ImageTooSmall,
-    #[error("Failed to recognize text")]
+    #[message("Failed to recognize text")]
     #[cfg(any(unix, windows))]
     Recognize,
-    #[error("Recognized text is not valid UTF-8")]
+    #[message("Recognized text is not valid UTF-8")]
     #[cfg(any(unix, windows))]
     InvalidUtf8,
-    #[error("Failed to load dynamic library")]
+    #[message("Failed to load dynamic library")]
     #[cfg(windows)]
-    LoadLibrary(#[source] libloading::Error),
-    #[error("Missing symbol `{symbol}` in dynamic library")]
+    LoadLibrary,
+    #[message("Missing symbol `{0}` in dynamic library")]
     #[cfg(any(unix, windows))]
-    MissingSymbol {
-        error: libloading::Error,
-        symbol: &'static str,
-    },
-    #[error("Failed to open registry key")]
+    MissingSymbol(&'static str),
+    #[message("Failed to open registry key")]
     #[cfg(windows)]
-    OpenRegistryKey(#[source] io::Error),
-    #[error("Failed to get `Path` key from registry")]
+    OpenRegistryKey,
+    #[message("Failed to get `Path` key from registry")]
     #[cfg(windows)]
-    GetRegistryPath(#[source] io::Error),
-    #[error("Failed to get `CurrentVersion` key from registry")]
+    GetRegistryPath,
+    #[message("Failed to get `CurrentVersion` key from registry")]
     #[cfg(windows)]
-    GetRegistryCurrentVersion(#[source] io::Error),
-    #[error("Unsupported version `{0}, expected major version `{1}`")]
+    GetRegistryCurrentVersion,
+    #[message("Unsupported version `{0}, expected major version `{1}`")]
     #[cfg(windows)]
     UnsupportedMajorVersion(Box<str>, u32),
-    #[error("Not installed, please install it from https://github.com/UB-Mannheim/tesseract/wiki")]
+    #[message(
+        "Not installed, please install it from https://github.com/UB-Mannheim/tesseract/wiki"
+    )]
     #[cfg(windows)]
     NotInstalled,
-    #[error("Not installed, please install tesseract and its Japanese language data")]
+    #[message("Not installed, please install tesseract and its Japanese language data")]
     #[cfg(unix)]
-    NotInstalled(#[source] Option<libloading::Error>),
-    #[error("Missing language data ({0}), please install it through the installer")]
+    NotInstalled,
+    #[message("Missing language data ({0}), please install it through the installer")]
     #[cfg(windows)]
     MissingLanguage(Box<Path>),
-    #[error("Platform is not supported")]
+    #[message("Platform is not supported")]
     #[cfg(not(any(unix, windows)))]
     Unsupported,
+}
+
+#[derive(Debug, because::Source)]
+pub(crate) enum Source {
+    Nul(NulError),
+    TryFromInt(TryFromIntError),
+    #[cfg(any(unix, windows))]
+    Library(libloading::Error),
+    #[cfg(windows)]
+    Io(io::Error),
 }

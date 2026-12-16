@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::mem;
 
-use anyhow::{anyhow, bail, Context, Result};
+use because::Context;
 use fixed_map::Set;
 use relative_path::RelativePathBuf;
 use xmlparser::{ElementEnd, Token, Tokenizer};
@@ -41,6 +41,53 @@ pub(crate) enum Output<'a> {
     Eof,
 }
 
+type Result<T, E = Error> = core::result::Result<T, E>;
+
+/// Error raised while parsing JMdict.
+#[derive(because::Error)]
+pub struct Error {
+    #[error(boxed)]
+    message: Box<Message>,
+    source: Option<Box<Source>>,
+}
+
+#[derive(because::Message)]
+enum Message {
+    #[message("{0}")]
+    At(Box<str>),
+    #[message("Duplicate value")]
+    DuplicateValue,
+    #[message("Unexpected text: {0}")]
+    UnexpectedText(Box<str>),
+    #[message("Unexpected element: {0}")]
+    UnexpectedElement(Box<str>),
+    #[message("Invalid attribute value: {0}")]
+    InvalidAttributeValue(Box<str>),
+    #[message("Unexpected attribute: {0}")]
+    UnexpectedAttribute(Box<str>),
+    #[message("Expected state")]
+    ExpectedState,
+    #[message("Missing {0}")]
+    Missing(&'static str),
+    #[message("Invalid priority: {0}")]
+    InvalidPriority(Box<str>),
+    #[message("Unexpected element close")]
+    UnexpectedElementClose,
+    #[message("Unexpected EOF")]
+    UnexpectedEof,
+    #[message("Parsing number {0:?}")]
+    ParsingNumber(Box<str>),
+    #[message("Tokenizing XML")]
+    Tokenizing,
+}
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Xml(xmlparser::Error),
+    ParseInt(std::num::ParseIntError),
+    Nested(Error),
+}
+
 pub struct Parser<'a> {
     closed: bool,
     path: RelativePathBuf,
@@ -61,7 +108,7 @@ impl<'a> Parser<'a> {
     /// Parse the next entry.
     pub fn parse(&mut self) -> Result<Option<Entry<'a>>> {
         self.parse_inner()
-            .with_context(|| self.path.as_str().to_string())
+            .with_context(|| Message::At(self.path.as_str().into()))
     }
 
     fn parse_inner(&mut self) -> Result<Option<Entry<'a>>> {
@@ -71,7 +118,7 @@ impl<'a> Parser<'a> {
             macro_rules! set_option {
                 ($output:expr, $value:expr) => {
                     if $output.is_some() {
-                        bail!("Duplicate value");
+                        return Err(Message::DuplicateValue.into());
                     }
 
                     $output.replace($value);
@@ -81,7 +128,12 @@ impl<'a> Parser<'a> {
             match output {
                 Output::Text(value) => match &mut self.stack[..] {
                     [.., State::U64(_, text)] => {
-                        set_option!(text, value.parse()?);
+                        set_option!(
+                            text,
+                            value
+                                .parse()
+                                .with_context(|| Message::ParsingNumber(value.into()))?
+                        );
                     }
                     [.., State::Text(_, text)] => {
                         set_option!(text, value);
@@ -99,7 +151,7 @@ impl<'a> Parser<'a> {
                         set_option!(builder.text, value);
                     }
                     _ => {
-                        bail!("Unexpected text: {value}");
+                        return Err(Message::UnexpectedText(value.into()).into());
                     }
                 },
                 Output::Open(element) => match (&self.stack[..], element) {
@@ -164,7 +216,7 @@ impl<'a> Parser<'a> {
                         self.stack.push(State::Text("ex_text", None));
                     }
                     _ => {
-                        bail!("Unexpected element: {element}");
+                        return Err(Message::UnexpectedElement(element.into()).into());
                     }
                 },
                 Output::Attribute(key, value) => match (&mut self.stack[..], key) {
@@ -192,21 +244,23 @@ impl<'a> Parser<'a> {
                     ([.., State::SourceLanguage(builder)], "ls_wasei") => {
                         let value = match value {
                             "y" => true,
-                            other => bail!("Invalid attribute value: {other}"),
+                            other => {
+                                return Err(Message::InvalidAttributeValue(other.into()).into())
+                            }
                         };
 
                         builder.waseigo = value;
                     }
                     _ => {
-                        bail!("Unexpected attribute: {key}");
+                        return Err(Message::UnexpectedAttribute(key.into()).into());
                     }
                 },
                 Output::Close => {
-                    let top = self.stack.pop().context("Expected state")?;
+                    let top = self.stack.pop().context(Message::ExpectedState)?;
 
                     macro_rules! entity {
                         ($out:ident.$field:ident: $ty:ty = $text:expr) => {
-                            let text = $text.context("Missing text")?;
+                            let text = $text.context(Message::Missing("text"))?;
 
                             match <$ty>::parse(text) {
                                 Some($field) => {
@@ -224,20 +278,22 @@ impl<'a> Parser<'a> {
 
                     match (&mut self.stack[..], top) {
                         ([.., State::Entry(entry)], State::U64("ent_seq", sequence)) => {
-                            let sequence = sequence.context("Missing entity sequence")?;
+                            let sequence = sequence.context(Message::Missing("entity sequence"))?;
                             set_option!(entry.sequence, sequence);
                         }
                         ([.., State::ReadingElement(builder)], State::Text("reb", text)) => {
-                            let text = text.context("Missing text")?;
+                            let text = text.context(Message::Missing("text"))?;
                             set_option!(builder.text, text);
                         }
                         ([.., State::ReadingElement(builder)], State::Text("re_restr", text)) => {
-                            builder.reading_string.insert(text.context("Missing text")?);
+                            builder
+                                .reading_string
+                                .insert(text.context(Message::Missing("text"))?);
                         }
                         ([.., State::ReadingElement(builder)], State::Text("re_pri", text)) => {
-                            let text = text.context("Missing text")?;
+                            let text = text.context(Message::Missing("text"))?;
                             let priority = Priority::parse(text)
-                                .with_context(|| anyhow!("Invalid priority: {text}"))?;
+                                .with_context(|| Message::InvalidPriority(text.into()))?;
                             builder.priority.push(priority);
                         }
                         ([.., State::ReadingElement(builder)], State::Text("re_inf", text)) => {
@@ -247,20 +303,20 @@ impl<'a> Parser<'a> {
                             builder.no_kanji = true;
                         }
                         ([.., State::KanjiElement(builder)], State::Text("keb", text)) => {
-                            let text = text.context("Missing text")?;
+                            let text = text.context(Message::Missing("text"))?;
                             set_option!(builder.text, text);
                         }
                         ([.., State::KanjiElement(builder)], State::Text("ke_pri", text)) => {
-                            let text = text.context("Missing text")?;
+                            let text = text.context(Message::Missing("text"))?;
                             let priority = Priority::parse(text)
-                                .with_context(|| anyhow!("Invalid priority: {text}"))?;
+                                .with_context(|| Message::InvalidPriority(text.into()))?;
                             builder.priority.push(priority);
                         }
                         ([.., State::KanjiElement(builder)], State::Text("ke_inf", text)) => {
                             entity!(builder.info: KanjiInfo = text);
                         }
                         ([.., State::Entry(entry)], State::ReadingElement(builder)) => {
-                            let text = builder.text.context("Missing text")?;
+                            let text = builder.text.context(Message::Missing("text"))?;
 
                             entry.reading_elements.push(ReadingElement {
                                 text,
@@ -272,7 +328,7 @@ impl<'a> Parser<'a> {
                         }
                         ([.., State::Entry(entry)], State::KanjiElement(builder)) => {
                             entry.kanji_elements.push(KanjiElement {
-                                text: builder.text.context("Missing text")?,
+                                text: builder.text.context(Message::Missing("text"))?,
                                 priority: builder.priority,
                                 info: builder.info,
                             });
@@ -281,16 +337,21 @@ impl<'a> Parser<'a> {
                             entity!(builder.pos: PartOfSpeech = text);
                         }
                         ([.., State::Sense(builder)], State::Text("xref", text)) => {
-                            builder.xref.push(text.context("Missing xref")?);
+                            builder.xref.push(text.context(Message::Missing("xref"))?);
                         }
                         ([.., State::Sense(builder)], State::Text("s_inf", text)) => {
-                            set_option!(builder.info, text.context("Missing sense information")?);
+                            set_option!(
+                                builder.info,
+                                text.context(Message::Missing("sense information"))?
+                            );
                         }
                         ([.., State::Sense(builder)], State::Text("misc", text)) => {
                             entity!(builder.misc: Miscellaneous = text);
                         }
                         ([.., State::Sense(builder)], State::Text("ant", text)) => {
-                            builder.antonym.push(text.context("Missing antonym")?);
+                            builder
+                                .antonym
+                                .push(text.context(Message::Missing("antonym"))?);
                         }
                         ([.., State::Sense(builder)], State::Text("dial", text)) => {
                             entity!(builder.dialect: Dialect = text);
@@ -299,10 +360,10 @@ impl<'a> Parser<'a> {
                             entity!(builder.field: Field = text);
                         }
                         ([.., State::Sense(builder)], State::Text("stagk", text)) => {
-                            builder.stagk.push(text.context("Missing stagk")?);
+                            builder.stagk.push(text.context(Message::Missing("stagk"))?);
                         }
                         ([.., State::Sense(builder)], State::Text("stagr", text)) => {
-                            builder.stagr.push(text.context("Missing stagr")?);
+                            builder.stagr.push(text.context(Message::Missing("stagr"))?);
                         }
                         ([.., State::Sense(sense)], State::Gloss(builder)) => {
                             // The multilingual JMdict has a few empty
@@ -335,22 +396,24 @@ impl<'a> Parser<'a> {
                         }
                         ([.., State::Example(example)], State::ExampleSource(source)) => {
                             example.sources.push(ExampleSource {
-                                text: source.text.context("Missing source text")?,
+                                text: source.text.context(Message::Missing("source text"))?,
                                 ty: source.ty,
                             });
                         }
                         ([.., State::Example(example)], State::ExampleSentence(sentence)) => {
                             example.sentences.push(ExampleSentence {
-                                text: sentence.text.context("Missing sentence text")?,
+                                text: sentence.text.context(Message::Missing("sentence text"))?,
                                 lang: sentence.lang,
                             });
                         }
                         ([.., State::Example(example)], State::Text("ex_text", text)) => {
-                            example.texts.push(text.context("Missing example text")?);
+                            example
+                                .texts
+                                .push(text.context(Message::Missing("example text"))?);
                         }
                         ([State::Root], State::Entry(builder)) => {
                             return Ok(Some(Entry {
-                                sequence: builder.sequence.context("Missing sequence")?,
+                                sequence: builder.sequence.context(Message::Missing("sequence"))?,
                                 reading_elements: builder.reading_elements,
                                 kanji_elements: builder.kanji_elements,
                                 senses: builder.senses,
@@ -358,13 +421,13 @@ impl<'a> Parser<'a> {
                         }
                         ([], State::Root) => {}
                         _ => {
-                            bail!("Unexpected element close");
+                            return Err(Message::UnexpectedElementClose.into());
                         }
                     }
                 }
                 Output::Eof => {
                     if !self.stack.is_empty() {
-                        bail!("Unexpected EOF");
+                        return Err(Message::UnexpectedEof.into());
                     }
 
                     return Ok(None);
@@ -383,7 +446,7 @@ impl<'a> Parser<'a> {
                 return Ok(Output::Eof);
             };
 
-            match token? {
+            match token.context(Message::Tokenizing)? {
                 Token::Text { text } => {
                     if text.as_str().trim().is_empty() {
                         continue;

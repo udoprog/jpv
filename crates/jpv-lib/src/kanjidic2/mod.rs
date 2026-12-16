@@ -10,5 +10,5 @@ pub use self::elements::{OwnedRadical, Radical};
 pub use self::elements::{OwnedReading, Reading};
 pub use self::elements::{OwnedVariant, Variant};
 
-pub use self::parser::Parser;
+pub use self::parser::{Error, Parser};
 mod parser;

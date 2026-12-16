@@ -124,6 +124,13 @@ impl From<anyhow::Error> for RequestError {
     }
 }
 
+impl From<lib::database::Error> for RequestError {
+    #[inline]
+    fn from(error: lib::database::Error) -> Self {
+        Self::from(anyhow::Error::from(error))
+    }
+}
+
 async fn entry(
     Path(sequence): Path<u32>,
     Extension(bg): Extension<Background>,
