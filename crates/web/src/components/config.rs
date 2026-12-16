@@ -211,7 +211,7 @@ impl Component for Config {
                 self.pending = false;
             }
             Msg::Error(error) => {
-                log::error!("{}", error);
+                log::error!("{error:#}");
                 self.error = Some(error);
                 self.pending = false;
             }

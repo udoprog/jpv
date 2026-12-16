@@ -20,7 +20,7 @@ pub(crate) fn lister(ws: &ws::Handle) -> Callback<ListRequest> {
 
         let callback = Callback::from(
             move |result: crate::error::Result<api::ListDirectoryResponse>| {
-                reply.emit(result.map(listing).map_err(|error| error.to_string()));
+                reply.emit(result.map(listing).map_err(|error| error.cause_text()));
             },
         );
 

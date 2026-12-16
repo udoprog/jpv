@@ -5,6 +5,8 @@ use std::mem::replace;
 use std::rc::Rc;
 use std::str::from_utf8;
 
+use because::Context as _;
+
 use gloo_utils::format::JsValueSerdeExt;
 use lib::api;
 use lib::kanjidic2;
@@ -24,7 +26,7 @@ use yew_router::{prelude::*, AnyRoute};
 
 use crate::c;
 use crate::class;
-use crate::error::Error;
+use crate::error::{Error, Message};
 use crate::l10n::{self, GlossLang};
 use crate::query::{Mode, Query, Tab};
 use crate::ws;
@@ -373,7 +375,7 @@ impl Component for Prompt {
                 match message {
                     ContentMessage::Ping(payload) if self.is_open => {
                         if let Err(error) = post_parent_message(&ContentMessage::Pong(payload)) {
-                            log::warn!("Failed to post message: {error}");
+                            log::warn!("Failed to post message: {error:#}");
                         }
                     }
                     ContentMessage::Open => {}
@@ -447,13 +449,13 @@ impl Component for Prompt {
                 self.is_open = matches!(state, ws::State::Open);
 
                 if let Err(error) = self.post_update() {
-                    log::warn!("Failed to post update: {error}")
+                    log::warn!("Failed to post update: {error:#}")
                 }
 
                 true
             }
             Msg::Error(error) => {
-                log::error!("{error}");
+                log::error!("{error:#}");
                 false
             }
             Msg::Phrases(phrases) => self.l10n.set(phrases),
@@ -1193,7 +1195,8 @@ impl Prompt {
         data: &[u8],
     ) -> Result<(), Error> {
         if matches!(ty, Some("application/json")) {
-            let json = serde_json::from_slice::<lib::api::SendClipboardJson>(data)?;
+            let json = serde_json::from_slice::<lib::api::SendClipboardJson>(data)
+                .context(Message::ParsingClipboard)?;
             self.update_from_clipboard_json(ctx, &json)?;
             return Ok(());
         }
@@ -1206,7 +1209,7 @@ impl Prompt {
             }
         }
 
-        let data = from_utf8(data)?;
+        let data = from_utf8(data).context(Message::DecodingClipboard)?;
 
         if self.query.capture_clipboard && self.query.text != data {
             self.query.set(data.to_owned(), None);
@@ -1276,11 +1279,13 @@ where
         return Ok(());
     };
 
-    let Some(parent) = w.parent()? else {
+    let Some(parent) = w.parent().context(Message::PostingToParent)? else {
         return Ok(());
     };
 
-    let message = JsValue::from_serde(&message)?;
-    parent.post_message(&message, "*")?;
+    let message = JsValue::from_serde(&message).context(Message::PostingToParent)?;
+    parent
+        .post_message(&message, "*")
+        .context(Message::PostingToParent)?;
     Ok(())
 }

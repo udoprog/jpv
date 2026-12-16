@@ -68,7 +68,7 @@ impl Component for KanjiDetails {
                 self.kanji = Some(*kanji);
             }
             Msg::Error(error) => {
-                log::error!("{}", error);
+                log::error!("{error:#}");
                 self.pending = false;
             }
             Msg::Phrases(phrases) => {

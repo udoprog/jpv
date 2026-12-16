@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use std::mem::take;
 use std::rc::Rc;
 
-use anyhow::anyhow;
+use because::Context as _;
 use gloo_timers::callback::Timeout;
 use lib::api;
 use musli::reader::SliceReader;
@@ -14,7 +14,7 @@ use web_sys::js_sys::{ArrayBuffer, Uint8Array};
 use web_sys::{window, BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 use yew::{Callback, Component, Context};
 
-use crate::error::{Error, Known, Result};
+use crate::error::{Error, Message, Result};
 
 const INITIAL_TIMEOUT: u32 = 250;
 const MAX_TIMEOUT: u32 = 16000;
@@ -152,13 +152,15 @@ where
         body: Vec<u8>,
     ) -> Result<()> {
         let Some(socket) = &self.socket else {
-            return Err(Error::known(Known::NotConnected));
+            return Err(Error::from(Message::NotConnected));
         };
 
         self.output.clear();
-        musli::storage::to_writer(&mut self.output, &message)?;
+        musli::storage::to_writer(&mut self.output, &message).context(Message::EncodingRequest)?;
         self.output.extend(body.as_slice());
-        socket.send_with_u8_array(&self.output)?;
+        socket
+            .send_with_u8_array(&self.output)
+            .context(Message::SendingRequest)?;
         self.output.clear();
         Ok(())
     }
@@ -170,7 +172,7 @@ where
     fn fail_in_flight(&mut self) {
         for (index, serial) in take(&mut self.in_flight) {
             self.shared
-                .fail(index, serial, Error::known(Known::ConnectionLost));
+                .fail(index, serial, Error::from(Message::ConnectionLost));
         }
     }
 
@@ -308,7 +310,7 @@ where
                             if let Some(error) = response.error {
                                 pending
                                     .callback
-                                    .emit(Err(Error::from(anyhow!("{}", error))));
+                                    .emit(Err(Error::from(Message::Service(error.to_string()))));
                             } else {
                                 let at = buffer.len() - reader.remaining();
                                 pending.callback.emit(Ok((buffer, at)));
@@ -341,8 +343,8 @@ where
         if let Some(old) = self.socket.take() {
             detach(&old);
 
-            if let Err(error) = old.close() {
-                ctx.link().send_message(Error::from(error));
+            if let Err(error) = old.close().context(Message::ClosingSocket) {
+                ctx.link().send_message(error);
             }
         }
 
@@ -355,8 +357,8 @@ where
 
     /// Attempt to establish a connection.
     pub(crate) fn connect(&mut self, ctx: &Context<C>) -> Result<()> {
-        let window = window().ok_or("no window")?;
-        let port = window.location().port()?;
+        let window = window().context(Message::NoWindow)?;
+        let port = window.location().port().context(Message::ReadingPort)?;
         let url = format!("ws://127.0.0.1:{port}/ws");
 
         let ws = match WebSocket::new(&url) {
@@ -368,7 +370,7 @@ where
                     link.send_message(Msg::Reconnect);
                 }));
 
-                return Err(error.into());
+                return Err(error).context(Message::OpeningSocket);
             }
         };
 
@@ -380,7 +382,7 @@ where
 
         if let Some(old) = self.socket.replace(ws) {
             detach(&old);
-            old.close()?;
+            old.close().context(Message::ClosingSocket)?;
         }
 
         Ok(())
@@ -500,10 +502,10 @@ impl Handle {
     where
         T: api::Request,
     {
-        let body = match musli::storage::to_vec(&request) {
+        let body = match musli::storage::to_vec(&request).context(Message::EncodingRequest) {
             Ok(body) => body,
             Err(error) => {
-                callback.emit(Err(Error::from(error)));
+                callback.emit(Err(error));
                 return Request::default();
             }
         };
@@ -523,12 +525,12 @@ impl Handle {
                     }
                 };
 
-                match musli::storage::from_slice(&body[at..]) {
+                match musli::storage::from_slice(&body[at..]).context(Message::DecodingResponse) {
                     Ok(payload) => {
                         callback.emit(Ok(payload));
                     }
                     Err(error) => {
-                        callback.emit(Err(Error::from(error)));
+                        callback.emit(Err(error));
                     }
                 }
             }),

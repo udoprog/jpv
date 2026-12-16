@@ -71,7 +71,7 @@ impl Component for App {
                 false
             }
             Msg::Error(error) => {
-                log::error!("Failed to fetch: {error}");
+                log::error!("Failed to fetch: {error:#}");
                 false
             }
         }
@@ -164,10 +164,9 @@ fn Root() -> Html {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() {
     wasm_logger::init(wasm_logger::Config::default());
     log::trace!("Started up");
     c::theme::init();
     yew::Renderer::<Root>::new().render();
-    Ok(())
 }
