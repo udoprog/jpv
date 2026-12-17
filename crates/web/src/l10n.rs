@@ -20,6 +20,9 @@ pub(crate) static L10N: Catalog = Catalog::new(
     ],
 );
 
+/// sockel's messages, after jpv's own so its `sockel-*` messages win.
+pub(crate) static SOCKEL: Catalog = phrasebook::sockel026::catalog!(sockel::l10n::SOURCES);
+
 /// The languages the UI ships, each named in itself, in picker order.
 const LANGUAGES: &[(Lang, &str)] = &[(Lang::EN_US, "English"), (JA, "日本語")];
 
@@ -27,7 +30,7 @@ pub(crate) fn phrasebook() -> Phrasebook {
     Phrasebook::builder()
         .languages(LANGUAGES.iter().copied())
         .catalog(&L10N)
-        .catalog(&sockel::l10n::CATALOG)
+        .catalog(&SOCKEL)
         .build()
 }
 
@@ -222,8 +225,8 @@ mod tests {
 
     #[test]
     fn catalog() {
-        check::all(&L10N, &[&sockel::l10n::CATALOG]).unwrap();
-        assert!(phrasebook().has_catalog(&sockel::l10n::CATALOG));
+        check::all(&L10N, &[&SOCKEL]).unwrap();
+        assert!(phrasebook().has_catalog(&SOCKEL));
     }
 
     #[test]
@@ -233,7 +236,7 @@ mod tests {
             &L10N,
             Lang::EN_US,
             asked.iter().map(String::as_str),
-            &[&sockel::l10n::CATALOG],
+            &[&SOCKEL],
         )
         .unwrap();
     }

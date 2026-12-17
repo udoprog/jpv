@@ -37,38 +37,41 @@ pub(crate) fn lister(ws: &ws::Handle) -> Callback<ListRequest> {
 }
 
 fn listing(response: api::ListDirectoryResponse) -> Listing {
-    Listing {
-        path: response.path,
-        parent: response.parent,
-        separator: response.separator,
-        entries: response
-            .entries
-            .into_iter()
-            .map(|e| ListingEntry {
-                name: e.name,
-                kind: match e.kind {
-                    api::DirectoryEntryKind::Directory => EntryKind::Directory,
-                    api::DirectoryEntryKind::File => EntryKind::File,
-                    api::DirectoryEntryKind::Other => EntryKind::Other,
-                },
-                size: e.size,
-            })
-            .collect(),
-        file: response.file,
-        places: response
-            .places
-            .into_iter()
-            .map(|p| {
-                let kind = match p.kind {
-                    api::PlaceKind::Home => PlaceKind::Home,
-                    api::PlaceKind::Documents => PlaceKind::Documents,
-                    api::PlaceKind::Downloads => PlaceKind::Downloads,
-                    api::PlaceKind::Root => PlaceKind::Root,
-                };
+    let entries = response
+        .entries
+        .into_iter()
+        .map(|e| {
+            let kind = match e.kind {
+                api::DirectoryEntryKind::Directory => EntryKind::Directory,
+                api::DirectoryEntryKind::File => EntryKind::File,
+                api::DirectoryEntryKind::Other => EntryKind::Other,
+            };
 
-                Place::new(kind, p.path)
-            })
-            .collect(),
-        notice: None,
-    }
+            let mut entry = ListingEntry::new(e.name, kind);
+            entry.size = e.size;
+            entry
+        })
+        .collect();
+
+    let places = response
+        .places
+        .into_iter()
+        .map(|p| {
+            let kind = match p.kind {
+                api::PlaceKind::Home => PlaceKind::Home,
+                api::PlaceKind::Documents => PlaceKind::Documents,
+                api::PlaceKind::Downloads => PlaceKind::Downloads,
+                api::PlaceKind::Root => PlaceKind::Root,
+            };
+
+            Place::new(kind, p.path)
+        })
+        .collect();
+
+    let mut listing = Listing::new(response.path, response.separator)
+        .entries(entries)
+        .places(places);
+    listing.parent = response.parent;
+    listing.file = response.file;
+    listing
 }

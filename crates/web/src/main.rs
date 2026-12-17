@@ -153,10 +153,12 @@ fn Root() -> Html {
             <ContextProvider<l10n::SetLang> context={(*set_lang).clone()}>
                 <ContextProvider<l10n::GlossLang> context={gloss}>
                     <ContextProvider<sockel::IconSet> context={(*icons).clone()}>
-                        <sockel::OverlayHost>
-                            <sockel::DataTips />
-                            <App />
-                        </sockel::OverlayHost>
+                        <phrasebook::sockel026::Provide>
+                            <sockel::OverlayHost>
+                                <sockel::DataTips />
+                                <App />
+                            </sockel::OverlayHost>
+                        </phrasebook::sockel026::Provide>
                     </ContextProvider<sockel::IconSet>>
                 </ContextProvider<l10n::GlossLang>>
             </ContextProvider<l10n::SetLang>>
