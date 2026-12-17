@@ -230,6 +230,15 @@ mod tests {
     }
 
     #[test]
+    fn sockel_translated() {
+        for &(lang, _) in LANGUAGES {
+            let missing =
+                phrasebook::sockel026::missing(lang, sockel::l10n::ids(), &[&L10N, &SOCKEL]);
+            assert!(missing.is_empty(), "{lang} lacks sockel's {missing:?}");
+        }
+    }
+
+    #[test]
     fn coverage() {
         let asked = asked_ids();
         check::coverage(
