@@ -113,25 +113,6 @@ impl<'a> Fragments<'a> {
     pub fn furigana(&self) -> OwnedFurigana {
         OwnedFurigana::new(self.text, self.reading, self.suffix)
     }
-
-    /// Append suffixes to this pair.
-    pub(crate) fn concat<I, T>(&self, strings: I) -> Self
-    where
-        I: IntoIterator<Item = &'a T>,
-        T: 'a + ?Sized + AsRef<str>,
-    {
-        let mut suffix = self.suffix;
-
-        for string in strings {
-            suffix.push(string.as_ref());
-        }
-
-        Self {
-            text: self.text,
-            reading: self.reading,
-            suffix,
-        }
-    }
 }
 
 impl fmt::Display for Fragments<'_> {

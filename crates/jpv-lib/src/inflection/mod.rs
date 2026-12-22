@@ -2,10 +2,13 @@ mod godan;
 #[macro_use]
 mod macros;
 
+pub use self::class::WordClass;
+mod class;
+
 pub use self::conjugate::{conjugate, reading_permutations, Kind, Reading};
 mod conjugate;
 
-pub use self::stem::{match_entry, match_stems, stem, Stem, WordClass};
+pub use self::stem::{match_entry, match_stems, stem, Stem};
 mod stem;
 
 use std::fmt;
@@ -191,6 +194,18 @@ impl Inflection {
     }
 }
 
+impl FromIterator<Form> for Inflection {
+    fn from_iter<I: IntoIterator<Item = Form>>(iter: I) -> Self {
+        let mut form = Set::new();
+
+        for f in iter {
+            form.insert(f);
+        }
+
+        Self { form }
+    }
+}
+
 impl fmt::Debug for Inflection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.form.fmt(f)
@@ -243,18 +258,8 @@ impl<'a> Inflections<'a> {
     }
 
     /// Insert a value into this collection of inflections.
-    pub(crate) fn insert(&mut self, inflect: &[Form], inflect2: &[Form], word: Fragments<'a>) {
-        let mut form = crate::macro_support::fixed_map::Set::new();
-
-        for f in inflect {
-            form.insert(*f);
-        }
-
-        for f in inflect2 {
-            form.insert(*f);
-        }
-
-        self.inflections.insert(crate::Inflection::new(form), word);
+    pub(crate) fn insert(&mut self, inflection: Inflection, word: Fragments<'a>) {
+        self.inflections.insert(inflection, word);
     }
 
     /// Test if any polite inflections exist.
