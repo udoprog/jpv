@@ -14,7 +14,9 @@ use crate::reporter::EmptyReporter;
 use crate::token::Token;
 use crate::PartOfSpeech;
 
-use super::{build, Database, Entry, Id, InflectionData, Input, Location, PhraseIndex, Source};
+use super::{
+    build, Database, Entry, Id, InflectionData, Input, Location, PhraseIndex, Search, Source,
+};
 
 const KANJIDIC2: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <kanjidic2>
@@ -151,23 +153,35 @@ fn open_jmdict_with(jmdict: &str, glosses: Option<&str>) -> Result<(TempIndex, D
 }
 
 fn open(input: Input<'_>) -> Result<(TempIndex, Database)> {
+    let ([temp], db) = open_all([input])?;
+    Ok((temp, db))
+}
+
+fn open_all<const N: usize>(inputs: [Input<'_>; N]) -> Result<([TempIndex; N], Database)> {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-    // Only indexes named in the default configuration are enabled.
-    let name = match &input {
-        Input::Kanjidic2(..) => "kanjidic2",
-        _ => "jmdict",
-    };
+    let temp = inputs.each_ref().map(|_| {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let name = format!("jpv-lib-test-{}-{id}.index", std::process::id());
+        TempIndex(std::env::temp_dir().join(name))
+    });
 
-    let buf = build(&EmptyReporter, &Token::default(), name, input)?;
+    let mut indexes = Vec::new();
 
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("jpv-lib-test-{}-{id}.index", std::process::id()));
-    fs::write(&path, buf.as_slice())?;
+    for (input, TempIndex(path)) in inputs.into_iter().zip(&temp) {
+        // Only indexes named in the default configuration are enabled.
+        let name = match &input {
+            Input::Kanjidic2(..) => "kanjidic2",
+            _ => "jmdict",
+        };
 
-    let temp = TempIndex(path.clone());
-    let data = crate::data::open(&path)?;
-    let db = Database::open([(data, Location::Path(path.into()))], &Config::default())?;
+        let buf = build(&EmptyReporter, &Token::default(), name, input)?;
+        fs::write(path, buf.as_slice())?;
+        let data = crate::data::open(path)?;
+        indexes.push((data, Location::Path(path.as_path().into())));
+    }
+
+    let db = Database::open(indexes, &Config::default())?;
     Ok((temp, db))
 }
 
@@ -848,6 +862,102 @@ fn search_orders_names() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// A limited search is the start of the unlimited one, ties included, and
+/// still counts everything.
+#[test]
+fn search_best_is_start_of_search() -> Result<()> {
+    const HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+    const KANJI: [&str; 6] = ["橋", "箸", "端", "嘴", "梯", "花"];
+
+    let mut jmdict = format!("{HEADER}<JMdict>");
+    let mut jmnedict = format!("{HEADER}<JMnedict>");
+    let mut kanjidic2 = format!("{HEADER}<kanjidic2>");
+
+    // Three weights, each shared by several entries, and not in order.
+    for (n, kanji) in KANJI.iter().enumerate() {
+        let priority = ["", "<ke_pri>news1</ke_pri>", "<ke_pri>ichi1</ke_pri>"][n % 3];
+        jmdict.push_str(&format!(
+            "<entry><ent_seq>{n}</ent_seq><k_ele><keb>{kanji}日</keb>{priority}</k_ele>\
+            <r_ele><reb>はし</reb></r_ele><sense><pos>&n;</pos><gloss>thing</gloss></sense></entry>"
+        ));
+    }
+
+    for (n, kanji) in KANJI.iter().rev().enumerate() {
+        let reading = ["はしだ", "はし"][n % 2];
+        jmnedict.push_str(&format!(
+            "<entry><ent_seq>{n}</ent_seq><k_ele><keb>{kanji}田</keb></k_ele>\
+            <r_ele><reb>{reading}</reb></r_ele>\
+            <trans><name_type>&surname;</name_type><trans_det>Name</trans_det></trans></entry>"
+        ));
+    }
+
+    for literal in KANJI.iter().chain(&["日", "田"]) {
+        kanjidic2.push_str(&format!(
+            "<character><literal>{literal}</literal><misc><stroke_count>7</stroke_count></misc>\
+            <reading_meaning><rmgroup><meaning>thing</meaning></rmgroup></reading_meaning>\
+            </character>"
+        ));
+    }
+
+    jmdict.push_str("</JMdict>");
+    jmnedict.push_str("</JMnedict>");
+    kanjidic2.push_str("</kanjidic2>");
+
+    let (_temp, db) = open_all([
+        Input::Jmdict {
+            jmdict: &jmdict,
+            glosses: None,
+        },
+        Input::Jmnedict(&jmnedict),
+        Input::Kanjidic2(&kanjidic2),
+    ])?;
+
+    for (query, phrases, names, characters) in [
+        ("はし", 6, 3, 8),
+        ("はし*", 6, 6, 8),
+        ("はし* #surname", 0, 6, 7),
+        ("橋*", 1, 1, 3),
+        ("thing", 6, 0, 8),
+        ("*", 6, 0, 7),
+        ("", 0, 0, 0),
+    ] {
+        let all = search_order(&db.search(query)?);
+        let len = (all.0.len(), all.1.len(), all.2.len());
+        assert_eq!(len, (phrases, names, characters), "query: {query}");
+
+        for limit in 0..10 {
+            let best = db.search_best(query, limit)?;
+            let totals = (best.total_phrases, best.total_names, best.total_characters);
+            assert_eq!(totals, len, "query: {query}, limit: {limit}");
+
+            let best = search_order(&best);
+            let what = format!("query: {query}, limit: {limit}");
+            assert_eq!(best.0, all.0[..limit.min(len.0)], "{what}");
+            assert_eq!(best.1, all.1[..limit.min(len.1)], "{what}");
+            assert_eq!(best.2, all.2[..limit.min(len.2)], "{what}");
+        }
+    }
+
+    // Entries of the same weight stay in the order they are looked up, and
+    // characters follow the entries using them.
+    let (phrases, _, characters) = search_order(&db.search("はし*")?);
+    assert_eq!(phrases, [5, 2, 4, 1, 3, 0]);
+    assert_eq!(characters, ["花", "日", "端", "梯", "箸", "嘴", "橋", "田"]);
+    Ok(())
+}
+
+fn search_order(search: &Search<'_>) -> (Vec<u64>, Vec<u64>, Vec<String>) {
+    (
+        search.phrases.iter().map(|(_, e)| e.sequence).collect(),
+        search.names.iter().map(|(_, e)| e.sequence).collect(),
+        search
+            .characters
+            .iter()
+            .map(|c| c.literal.to_owned())
+            .collect(),
+    )
 }
 
 #[test]

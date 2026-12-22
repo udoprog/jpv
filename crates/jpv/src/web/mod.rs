@@ -46,6 +46,9 @@ use crate::system;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// How many of the best phrases, names and characters a search returns each.
+const SEARCH_LIMIT: usize = 1000;
+
 /// Error raised while serving the web interface.
 #[derive(because::Error)]
 pub(crate) struct Error {
@@ -248,9 +251,26 @@ async fn handle_search_request(
     request: api::SearchRequest,
 ) -> Result<api::OwnedSearchResponse> {
     let db = bg.database();
+    let q = request.q.clone();
+
+    // Broad searches read much of the database.
+    tokio::task::spawn_blocking(move || search_database(&db, &request))
+        .await
+        .with_context(|| Message::Searching(q))?
+}
+
+fn search_database(
+    db: &database::Database,
+    request: &api::SearchRequest,
+) -> Result<api::OwnedSearchResponse> {
     let search = db
-        .search(&request.q)
+        .search_best(&request.q, SEARCH_LIMIT)
         .with_context(|| Message::Searching(request.q.clone()))?;
+
+    let total = |total: usize, len: usize| (total > len).then_some(total);
+    let total_phrases = total(search.total_phrases, search.phrases.len());
+    let total_names = total(search.total_names, search.names.len());
+    let total_characters = total(search.total_characters, search.characters.len());
 
     let mut phrases = Vec::new();
     let mut names = Vec::new();
@@ -277,6 +297,9 @@ async fn handle_search_request(
         phrases,
         names,
         characters: lib::to_owned(search.characters),
+        total_phrases,
+        total_names,
+        total_characters,
     })
 }
 
@@ -377,8 +400,11 @@ mod tests {
     use axum::response::IntoResponse;
     use axum::Extension;
     use futures_util::{SinkExt, StreamExt};
-    use lib::api::{self, Request};
+    use lib::api::{self, Request, SearchRequest};
     use lib::config::Config;
+    use lib::database::{build, Database, Input, Location};
+    use lib::reporter::EmptyReporter;
+    use lib::token::Token;
     use musli::reader::SliceReader;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -516,5 +542,47 @@ mod tests {
 
         let unsupported = "Unsupported request kind unknown".to_owned();
         assert_eq!(responses, [(1, Some(unsupported)), (2, None)]);
+    }
+
+    #[test]
+    fn broad_search_is_limited() {
+        let mut jmdict = String::from("<JMdict>");
+
+        for n in 0..=super::SEARCH_LIMIT {
+            jmdict.push_str(&format!(
+                "<entry><ent_seq>{n}</ent_seq><r_ele><reb>あ</reb></r_ele>\
+                <sense><gloss>thing{n}</gloss></sense></entry>"
+            ));
+        }
+
+        jmdict.push_str("</JMdict>");
+
+        let input = Input::Jmdict {
+            jmdict: &jmdict,
+            glosses: None,
+        };
+        let buf = build(&EmptyReporter, &Token::default(), "jmdict", input).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jmdict.index");
+        std::fs::write(&path, buf.as_slice()).unwrap();
+        let data = lib::data::open(&path).unwrap();
+        let db = Database::open([(data, Location::Path(path.into()))], &Config::default()).unwrap();
+
+        let search = |q: &str| {
+            let request = SearchRequest {
+                q: q.to_owned(),
+                lang: None,
+            };
+            super::search_database(&db, &request).unwrap()
+        };
+
+        let all = search("*");
+        assert_eq!(all.phrases.len(), super::SEARCH_LIMIT);
+        assert_eq!(all.total_phrases, Some(super::SEARCH_LIMIT + 1));
+        assert_eq!((all.total_names, all.total_characters), (None, None));
+
+        let one = search("thing1000");
+        assert_eq!(one.phrases.len(), 1);
+        assert_eq!(one.total_phrases, None);
     }
 }

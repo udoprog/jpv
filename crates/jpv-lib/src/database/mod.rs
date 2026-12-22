@@ -32,6 +32,7 @@ use crate::kanjidic2;
 use crate::kradfile;
 use crate::reporter::Reporter;
 use crate::romaji::{self, Segment};
+use crate::search::SearchQuery;
 use crate::token::Token;
 use crate::{PartOfSpeech, Weight};
 use crate::{DATABASE_MAGIC, DATABASE_VERSION};
@@ -394,11 +395,108 @@ fn collect_extra_senses<'a>(
     Ok(extra)
 }
 
-/// A search result.
+/// A search result, with the best matches first.
+///
+/// The totals count every match, including those left out by a limit.
 pub struct Search<'a> {
     pub phrases: Vec<(EntryResultKey, jmdict::Entry<'a>)>,
     pub names: Vec<(EntryResultKey, jmnedict::Entry<'a>)>,
     pub characters: Vec<kanjidic2::Character<'a>>,
+    pub total_phrases: usize,
+    pub total_names: usize,
+    pub total_characters: usize,
+}
+
+/// Distinct entries in the order they were found, with every source which
+/// found them.
+#[derive(Default)]
+struct Matches {
+    by_key: HashMap<Key, usize>,
+    found: Vec<(Id, BTreeSet<Source>)>,
+}
+
+impl Matches {
+    fn insert(&mut self, id: Id) {
+        let n = *self.by_key.entry(id.key()).or_insert(self.found.len());
+
+        if let Some((_, sources)) = self.found.get_mut(n) {
+            sources.insert(id.source);
+        } else {
+            self.found.push((id, BTreeSet::from([id.source])));
+        }
+    }
+}
+
+/// Collects distinct characters in the order they are found, keeping the
+/// first `limit` of them.
+struct Characters<'a> {
+    db: &'a Database,
+    limit: usize,
+    looked_up: HashSet<char>,
+    decoded: HashSet<Key>,
+    literals: HashSet<&'a str>,
+    output: Vec<kanjidic2::Character<'a>>,
+}
+
+impl<'a> Characters<'a> {
+    fn new(db: &'a Database, limit: usize) -> Self {
+        Self {
+            db,
+            limit,
+            looked_up: HashSet::new(),
+            decoded: HashSet::new(),
+            literals: HashSet::new(),
+            output: Vec::new(),
+        }
+    }
+
+    /// Insert every character indexed by `c`.
+    fn look_up(&mut self, c: char) -> Result<()> {
+        if !maybe_kanji(c) || !self.looked_up.insert(c) {
+            return Ok(());
+        }
+
+        for (index, d) in self.db.indexes.iter().enumerate() {
+            let Some(lookup) = d
+                .header
+                .lookup
+                .get(d.data.as_buf(), c.encode_utf8(&mut [0; 4]))
+                .context(Message::Loading)?
+            else {
+                continue;
+            };
+
+            for id in lookup {
+                // Many phrases and names can be stored under the same
+                // character, and decoding them is slow.
+                if matches!(id.source, stored::Source::Kanji { .. }) {
+                    self.insert(self.db.convert_id(index, *id)?)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn insert(&mut self, id: Id) -> Result<()> {
+        if !self.decoded.insert(id.key()) {
+            return Ok(());
+        }
+
+        let Entry::Kanji(kanji) = self.db.entry_at(id)? else {
+            return Ok(());
+        };
+
+        if self.literals.insert(kanji.literal) && self.output.len() < self.limit {
+            self.output.push(kanji);
+        }
+
+        Ok(())
+    }
+}
+
+fn maybe_kanji(c: char) -> bool {
+    !kana::is_katakana(c) && !kana::is_hiragana(c) && !c.is_ascii_alphabetic()
 }
 
 /// Build a dictionary from the given jmdict and kanjidic sources.
@@ -1589,192 +1687,163 @@ impl Database {
     }
 
     /// Perform the given search.
-    #[tracing::instrument(skip_all)]
     pub fn search(&self, input: &str) -> Result<Search<'_>> {
-        let mut phrases = Vec::new();
-        let mut names = Vec::new();
-        let mut characters = Vec::new();
-        let mut dedup_phrases = HashMap::new();
-        let mut dedup_names = HashMap::new();
-        let mut seen = HashSet::new();
-
-        let query = crate::search::parse(input);
-
-        let mut inputs = query.phrases.iter().copied();
-
-        let Some(first) = inputs.next() else {
-            return Ok(Search {
-                phrases,
-                names,
-                characters,
-            });
-        };
-
-        self.populate_kanji(first, &mut seen, &mut characters)?;
-        let mut ids = self.lookup(first)?;
-
-        for remainder in inputs {
-            self.populate_kanji(remainder, &mut seen, &mut characters)?;
-            let current = self.lookup(remainder)?;
-
-            let current = current
-                .into_iter()
-                .map(|i| (i.index, i.offset))
-                .collect::<HashSet<_>>();
-
-            ids.retain(|id| current.contains(&(id.index, id.offset)));
-        }
-
-        let mut current = HashSet::new();
-        let mut buf = String::new();
-
-        for id in ids {
-            match self.entry_at(id)? {
-                Entry::Kanji(kanji) => {
-                    if seen.insert(kanji.literal) {
-                        characters.push(kanji);
-                    }
-
-                    continue;
-                }
-                Entry::Phrase(entry) => {
-                    if !query.entities.is_empty() {
-                        current.clear();
-                        current.extend(query.entities.iter().copied());
-
-                        entry.visit_entities(&mut buf, |entity| {
-                            current.remove(entity);
-                        });
-
-                        if !current.is_empty() {
-                            continue;
-                        }
-                    }
-
-                    let Some(&i) = dedup_phrases.get(&id.key()) else {
-                        dedup_phrases.insert(id.key(), phrases.len());
-
-                        let data = EntryResultKey {
-                            key: id.key(),
-                            sources: [id.source].into_iter().collect(),
-                            weight: Weight::default(),
-                        };
-
-                        phrases.push((data, entry));
-                        continue;
-                    };
-
-                    let Some((data, _)) = phrases.get_mut(i) else {
-                        continue;
-                    };
-
-                    data.sources.insert(id.source);
-                }
-                Entry::Name(entry) => {
-                    if !query.entities.is_empty() {
-                        current.clear();
-                        current.extend(query.entities.iter().copied());
-
-                        entry.visit_entities(|entity| {
-                            current.remove(entity);
-                        });
-
-                        if !current.is_empty() {
-                            continue;
-                        }
-                    }
-
-                    let Some(&i) = dedup_names.get(&id.key()) else {
-                        dedup_names.insert(id.key(), names.len());
-
-                        let data = EntryResultKey {
-                            key: id.key(),
-                            sources: [id.source].into_iter().collect(),
-                            weight: Weight::default(),
-                        };
-
-                        names.push((data, entry));
-                        continue;
-                    };
-
-                    let Some((data, _)) = names.get_mut(i) else {
-                        continue;
-                    };
-
-                    data.sources.insert(id.source);
-                }
-            }
-        }
-
-        for (data, e) in &mut phrases {
-            let inflection = data.sources.iter().any(|source| source.is_inflection());
-            data.weight = query
-                .phrases
-                .iter()
-                .map(|phrase| e.weight(phrase, inflection))
-                .sum();
-        }
-
-        for (data, e) in &mut names {
-            data.weight = query.phrases.iter().map(|phrase| e.weight(phrase)).sum();
-        }
-
-        phrases.sort_by_key(|(data, _)| Reverse(data.weight));
-        names.sort_by_key(|(data, _)| Reverse(data.weight));
-
-        for (_, entry) in &phrases {
-            for kanji in &entry.kanji_elements {
-                self.populate_kanji(kanji.text, &mut seen, &mut characters)?;
-            }
-        }
-
-        for (_, entry) in &names {
-            for kanji in &entry.kanji {
-                self.populate_kanji(kanji, &mut seen, &mut characters)?;
-            }
-        }
-
-        Ok(Search {
-            phrases,
-            names,
-            characters,
-        })
+        self.search_best(input, usize::MAX)
     }
 
-    fn populate_kanji<'this>(
-        &'this self,
-        input: &str,
-        seen: &mut HashSet<&'this str>,
-        out: &mut Vec<kanjidic2::Character<'this>>,
-    ) -> Result<()> {
-        for c in input.chars() {
-            if kana::is_katakana(c) || kana::is_hiragana(c) || c.is_ascii_alphabetic() {
+    /// Perform the given search, returning at most `limit` each of the best
+    /// phrases, names and characters.
+    #[tracing::instrument(skip_all)]
+    pub fn search_best(&self, input: &str, limit: usize) -> Result<Search<'_>> {
+        let query = crate::search::parse(input);
+        let mut characters = Characters::new(self, limit);
+        let mut ids = Vec::new();
+
+        for (n, phrase) in query.phrases.iter().enumerate() {
+            for c in phrase.chars() {
+                characters.look_up(c)?;
+            }
+
+            let current = self.lookup(phrase)?;
+
+            if n == 0 {
+                ids = current;
                 continue;
             }
 
-            for (index, d) in self.indexes.iter().enumerate() {
-                let Some(lookup) = d
-                    .header
-                    .lookup
-                    .get(d.data.as_buf(), c.encode_utf8(&mut [0; 4]))
-                    .context(Message::Loading)?
-                else {
-                    continue;
-                };
+            let current = current.iter().map(Id::key).collect::<HashSet<_>>();
+            ids.retain(|id| current.contains(&id.key()));
+        }
 
-                for id in lookup {
-                    let id = self.convert_id(index, *id)?;
+        let mut phrases = Matches::default();
+        let mut names = Matches::default();
 
-                    if let Entry::Kanji(kanji) = d.entry_at(id)? {
-                        if seen.insert(kanji.literal) {
-                            out.push(kanji);
-                        }
-                    }
-                }
+        for id in ids {
+            match id.source {
+                Source::Kanji { .. } => characters.insert(id)?,
+                Source::Phrase { .. } | Source::Inflection { .. } => phrases.insert(id),
+                Source::Name { .. } => names.insert(id),
             }
         }
 
-        Ok(())
+        let (phrases, total_phrases) = self.rank(&query, phrases, limit, &mut characters)?;
+        let (names, total_names) = self.rank(&query, names, limit, &mut characters)?;
+
+        let phrases = phrases.into_iter().filter_map(|(data, entry)| match entry {
+            Entry::Phrase(entry) => Some((data, entry)),
+            _ => None,
+        });
+
+        let names = names.into_iter().filter_map(|(data, entry)| match entry {
+            Entry::Name(entry) => Some((data, entry)),
+            _ => None,
+        });
+
+        Ok(Search {
+            phrases: phrases.collect(),
+            names: names.collect(),
+            total_phrases,
+            total_names,
+            total_characters: characters.literals.len(),
+            characters: characters.output,
+        })
+    }
+
+    /// Order matches by weight, and return the `limit` best ones with how many
+    /// there are in total.
+    ///
+    /// The weight depends on the content of an entry, so each is decoded, but
+    /// only the ones returned are kept in memory.
+    fn rank<'this>(
+        &'this self,
+        query: &SearchQuery<'_>,
+        matches: Matches,
+        limit: usize,
+        characters: &mut Characters<'this>,
+    ) -> Result<(Vec<(EntryResultKey, Entry<'this>)>, usize)> {
+        let mut ranked = Vec::with_capacity(matches.found.len());
+        // Where each character is first used once the entries are ordered.
+        let mut first_use = HashMap::<char, (Reverse<Weight>, usize, usize)>::new();
+        let mut missing = HashSet::new();
+        let mut buf = String::new();
+
+        for (id, sources) in matches.found {
+            let entry = self.entry_at(id)?;
+
+            if !query.entities.is_empty() {
+                missing.clear();
+                missing.extend(query.entities.iter().copied());
+
+                match &entry {
+                    Entry::Phrase(entry) => entry.visit_entities(&mut buf, |entity| {
+                        missing.remove(entity);
+                    }),
+                    Entry::Name(entry) => entry.visit_entities(|entity| {
+                        missing.remove(entity);
+                    }),
+                    Entry::Kanji(..) => {}
+                }
+
+                if !missing.is_empty() {
+                    continue;
+                }
+            }
+
+            let inflection = sources.iter().any(Source::is_inflection);
+
+            let weight = query
+                .phrases
+                .iter()
+                .map(|phrase| match &entry {
+                    Entry::Phrase(entry) => entry.weight(phrase, inflection),
+                    Entry::Name(entry) => entry.weight(phrase),
+                    Entry::Kanji(entry) => entry.weight(phrase),
+                })
+                .sum::<Weight>();
+
+            let order = ranked.len();
+            let mut uses = 0usize..;
+
+            let mut visit = |text: &str| {
+                for (c, n) in text.chars().filter(|&c| maybe_kanji(c)).zip(&mut uses) {
+                    let at = (Reverse(weight), order, n);
+                    let first = first_use.entry(c).or_insert(at);
+                    *first = at.min(*first);
+                }
+            };
+
+            match &entry {
+                Entry::Phrase(entry) => entry.kanji_elements.iter().for_each(|k| visit(k.text)),
+                Entry::Name(entry) => entry.kanji.iter().for_each(|k| visit(k)),
+                Entry::Kanji(..) => {}
+            }
+
+            let data = EntryResultKey {
+                key: id.key(),
+                sources,
+                weight,
+            };
+
+            ranked.push((id, data));
+        }
+
+        let mut first_use = first_use.into_iter().collect::<Vec<_>>();
+        first_use.sort_unstable_by_key(|&(_, at)| at);
+
+        for (c, _) in first_use {
+            characters.look_up(c)?;
+        }
+
+        let total = ranked.len();
+        ranked.sort_by_key(|(_, data)| Reverse(data.weight));
+        ranked.truncate(limit);
+
+        let best = ranked
+            .into_iter()
+            .map(|(id, data)| Ok((data, self.entry_at(id)?)))
+            .collect::<Result<_>>()?;
+
+        Ok((best, total))
     }
 
     /// Analyze the given string, looking it up in the database and returning

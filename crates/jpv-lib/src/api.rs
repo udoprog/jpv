@@ -350,6 +350,19 @@ pub struct SearchResponse<'a> {
     pub phrases: Vec<SearchPhrase<'a>>,
     pub names: Vec<SearchName<'a>>,
     pub characters: Vec<kanjidic2::Character<'a>>,
+    /// How many phrases match, when `phrases` holds only the best of them.
+    ///
+    /// Like the other totals this is left out unless there are more, since
+    /// clients which don't know of it can't decode a response with it.
+    #[musli(default, skip_encoding_if = Option::is_none)]
+    pub total_phrases: Option<usize>,
+    /// How many names match, when `names` holds only the best of them.
+    #[musli(default, skip_encoding_if = Option::is_none)]
+    pub total_names: Option<usize>,
+    /// How many characters match, when `characters` holds only the first of
+    /// them.
+    #[musli(default, skip_encoding_if = Option::is_none)]
+    pub total_characters: Option<usize>,
 }
 
 #[borrowme::borrowme]
@@ -421,4 +434,42 @@ pub struct TaskCompleted<'a> {
     pub name: &'a str,
     /// The task stopped because it was cancelled.
     pub cancelled: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use musli::Decode;
+
+    use super::{OwnedSearchName, OwnedSearchPhrase, OwnedSearchResponse};
+    use crate::kanjidic2;
+
+    /// A response as known by clients from before it had totals.
+    #[derive(Decode)]
+    struct WithoutTotals {
+        phrases: Vec<OwnedSearchPhrase>,
+        names: Vec<OwnedSearchName>,
+        characters: Vec<kanjidic2::OwnedCharacter>,
+    }
+
+    #[test]
+    fn complete_search_response_has_no_totals() {
+        let mut response = OwnedSearchResponse {
+            phrases: Vec::new(),
+            names: Vec::new(),
+            characters: Vec::new(),
+            total_phrases: None,
+            total_names: None,
+            total_characters: None,
+        };
+
+        let bytes = musli::storage::to_vec(&response).unwrap();
+        let old = musli::storage::from_slice::<WithoutTotals>(&bytes).unwrap();
+        assert!(old.phrases.is_empty() && old.names.is_empty() && old.characters.is_empty());
+
+        response.total_names = Some(1001);
+        let bytes = musli::storage::to_vec(&response).unwrap();
+        let new = musli::storage::from_slice::<OwnedSearchResponse>(&bytes).unwrap();
+        assert_eq!(new.total_phrases, None);
+        assert_eq!(new.total_names, Some(1001));
+    }
 }
