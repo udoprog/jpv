@@ -317,7 +317,7 @@ fn furigana<'a>(
             return None;
         };
 
-        let ret = if tail.starts_with(kana) {
+        let ret = if k == g.start {
             Some(Kana(kana))
         } else {
             deferred = Some(Kana(kana));

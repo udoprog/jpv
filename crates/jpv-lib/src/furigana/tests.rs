@@ -9,11 +9,21 @@ macro_rules! test_case {
     };
 
     ($kanji:expr, $kana:expr, $expected:expr, $suffix:expr) => {
-        assert_eq!(
-            furigana($kanji, $kana, $suffix).collect::<Vec<_>>(),
-            $expected
-        );
+        let groups = furigana($kanji, $kana, $suffix).collect::<Vec<_>>();
+        assert_eq!(groups, $expected);
+        assert_eq!(text(&groups), concat!($kanji, $suffix));
     };
+}
+
+/// The text of every group put together, which should be the whole word.
+fn text(groups: &[FuriganaGroup<'_>]) -> String {
+    groups
+        .iter()
+        .map(|group| match *group {
+            K(kanji, _) => kanji,
+            Kn(kana) => kana,
+        })
+        .collect()
 }
 
 #[test]
@@ -219,6 +229,18 @@ fn furigana_unmatched() {
         "月とすっぽん",
         "つきてすっぽん",
         [K("月とすっぽん", "つきてすっぽん")]
+    );
+
+    // The reading lacks a kana group which starts like a later one.
+    test_case!(
+        "くだを巻く",
+        "くだまく",
+        [K("くだを巻", "くだま"), Kn("く")]
+    );
+    test_case!(
+        "くだ巻く",
+        "くだをまく",
+        [Kn("くだ"), K("巻", "をま"), Kn("く")]
     );
 }
 
