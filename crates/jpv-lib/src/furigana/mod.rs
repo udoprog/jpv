@@ -169,6 +169,11 @@ fn is_kana(c: char) -> bool {
     is_hiragana(c) || is_katakana(c)
 }
 
+/// Test for marks which lengthen or repeat the kana before them.
+fn is_kana_mark(c: char) -> bool {
+    matches!(c, 'ー' | 'ヽ' | 'ヾ' | 'ゝ' | 'ゞ')
+}
+
 /// A single furigana group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FuriganaGroup<'a> {
@@ -182,7 +187,10 @@ pub enum FuriganaGroup<'a> {
 ///
 /// The produced iterator will yield the ranges for each kana group inside of a
 /// string.
-fn groups(kanji: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+///
+/// Marks such as `ー` are kana if the reading is written with them too.
+/// Otherwise they have a reading of their own, like the `ゝ` in `すゝめ[すすめ]`.
+fn groups<'a>(kanji: &'a str, reading: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     let mut it = kanji.chars();
     let mut e = None;
     let mut len = kanji.len();
@@ -195,7 +203,7 @@ fn groups(kanji: &str) -> impl Iterator<Item = Range<usize>> + '_ {
         let s = len;
         len -= c.len_utf8();
 
-        if is_kana(c) {
+        if is_kana(c) || (is_kana_mark(c) && reading.contains(c)) {
             if e.is_none() {
                 e = Some(s);
             }
@@ -214,13 +222,18 @@ fn reverse_find<'a>(
     let mut reading_len = reading.len();
     let mut kanji_len = kanji.len();
 
-    groups(kanji).flat_map(move |g| {
-        let kana = &kanji[g.start..g.end];
-        let kanji_count = kanji[g.end..kanji_len].chars().count();
-        let mut morae_count = 0;
+    groups(kanji, reading).flat_map(move |g| {
+        let kana = kanji.get(g.clone())?;
+        let kanji_count = kanji.get(g.end..kanji_len)?.chars().count();
+
+        // The previous kana group, and the number of kanji following it.
+        let head = kanji.get(..g.start)?;
+        let previous = groups(head, reading).next().unwrap_or(0..0);
+        let previous_kana = head.get(previous.clone())?;
+        let previous_count = head.get(previous.end..)?.chars().count();
 
         reading_len = 'out: {
-            let mut it = rfind_iter(&reading.as_bytes()[..reading_len], kana.as_bytes());
+            let mut it = rfind_iter(reading.as_bytes().get(..reading_len)?, kana.as_bytes());
 
             // Special case: we're matching exact kana.
             if kanji_count == 0 {
@@ -229,19 +242,35 @@ fn reverse_find<'a>(
 
             let mut last = None;
 
+            // Whether the last candidate leaves the previous kana to be found.
+            let mut last_has_previous = false;
+
+            // Find the largest group that doesn't violate the heuristics that
+            // each kanji has at most two morae, and that what is before the
+            // kana keeps its reading: the previous kana, and at least one
+            // character for each kanji following it.
             for next in it {
-                let c = reading[next..].chars().next()?;
-                let reading_kana = &reading[next + c.len_utf8()..reading_len];
+                let group = reading.get(next..reading_len)?.strip_prefix(kana)?;
+                let mut rest = reading.get(..next)?;
+                let mut has_previous = false;
 
-                morae_count += morae::iter(reading_kana).count();
+                if !previous_kana.is_empty() {
+                    if let Some((_, after)) = rest.rsplit_once(previous_kana) {
+                        rest = after;
+                        has_previous = true;
+                    }
+                }
 
-                // Find the largest group that doesn't violate the heuristic that
-                // each kanji has two morae.
-                if morae_count > kanji_count * 2 {
-                    break 'out last.unwrap_or(next);
+                if last.is_some()
+                    && (morae::iter(group).count() > kanji_count * 2
+                        || rest.chars().count() < previous_count
+                        || (last_has_previous && !has_previous))
+                {
+                    break;
                 }
 
                 last = Some(next);
+                last_has_previous = has_previous;
             }
 
             last?
@@ -273,11 +302,12 @@ fn furigana<'a>(
         }
 
         let (k, r) = last;
+        let tail = kanji.get(k..)?;
 
         let Some((kana, at, g)) = it.next() else {
-            if !kanji[k..].is_empty() {
+            if !tail.is_empty() {
                 last = (kanji.len(), reading.len());
-                return Some(Kanji(&kanji[k..], &reading[r..]));
+                return Some(Kanji(tail, reading.get(r..)?));
             }
 
             if !suffix.is_empty() {
@@ -287,11 +317,11 @@ fn furigana<'a>(
             return None;
         };
 
-        let ret = if kanji[k..].starts_with(kana) {
+        let ret = if tail.starts_with(kana) {
             Some(Kana(kana))
         } else {
             deferred = Some(Kana(kana));
-            Some(Kanji(&kanji[k..g.start], &reading[r..at]))
+            Some(Kanji(kanji.get(k..g.start)?, reading.get(r..at)?))
         };
 
         last = (g.end, at + kana.len());

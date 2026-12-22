@@ -87,6 +87,132 @@ fn furigana_many() {
 }
 
 #[test]
+fn furigana_marks() {
+    test_case!("コーヒー", "コーヒー", [Kn("コーヒー")]);
+    test_case!(
+        "コーヒー豆",
+        "コーヒーまめ",
+        [Kn("コーヒー"), K("豆", "まめ")]
+    );
+    test_case!("いすゞ", "いすゞ", [Kn("いすゞ")]);
+    test_case!("バナヽ", "バナヽ", [Kn("バナヽ")]);
+
+    // The reading spells out the mark.
+    test_case!(
+        "学問のすゝめ",
+        "がくもんのすすめ",
+        [K("学問", "がくもん"), Kn("のす"), K("ゝ", "す"), Kn("め")]
+    );
+}
+
+#[test]
+fn furigana_repeated_kana() {
+    test_case!(
+        "長い計画",
+        "ながいけいかく",
+        [K("長", "なが"), Kn("い"), K("計画", "けいかく")]
+    );
+    test_case!(
+        "赤い会社員",
+        "あかいかいしゃいん",
+        [K("赤", "あか"), Kn("い"), K("会社員", "かいしゃいん")]
+    );
+
+    // The kanji before the kana keep a reading.
+    test_case!(
+        "言い合い",
+        "いいあい",
+        [K("言", "い"), Kn("い"), K("合", "あ"), Kn("い")]
+    );
+    test_case!(
+        "見聞き書き",
+        "みききがき",
+        [K("見聞", "みき"), Kn("き"), K("書", "が"), Kn("き")]
+    );
+    test_case!(
+        "薬が効き過ぎる",
+        "くすりがききすぎる",
+        [
+            K("薬", "くすり"),
+            Kn("が"),
+            K("効", "き"),
+            Kn("き"),
+            K("過", "す"),
+            Kn("ぎる")
+        ]
+    );
+    test_case!(
+        "役に立た無い",
+        "やくにたたない",
+        [
+            K("役", "やく"),
+            Kn("に"),
+            K("立", "た"),
+            Kn("た"),
+            K("無", "な"),
+            Kn("い")
+        ]
+    );
+    test_case!(
+        "話し上手は聞き上手",
+        "はなしじょうずはききじょうず",
+        [
+            K("話", "はな"),
+            Kn("し"),
+            K("上手", "じょうず"),
+            Kn("は"),
+            K("聞", "き"),
+            Kn("き"),
+            K("上手", "じょうず")
+        ]
+    );
+
+    // The kana before the kanji are still found.
+    test_case!(
+        "選り取り見取り",
+        "よりどりみどり",
+        [
+            K("選", "よ"),
+            Kn("り"),
+            K("取", "ど"),
+            Kn("り"),
+            K("見取", "みど"),
+            Kn("り")
+        ]
+    );
+    test_case!(
+        "切り売り主義",
+        "きりうりしゅぎ",
+        [
+            K("切", "き"),
+            Kn("り"),
+            K("売", "う"),
+            Kn("り"),
+            K("主義", "しゅぎ")
+        ]
+    );
+    test_case!(
+        "身の毛の弥立つ",
+        "みのけのよだつ",
+        [
+            K("身", "み"),
+            Kn("の"),
+            K("毛", "け"),
+            Kn("の"),
+            K("弥立", "よだ"),
+            Kn("つ")
+        ]
+    );
+
+    // The reading never has the kana before the kanji.
+    test_case!(
+        "タコ焼き器",
+        "たこやきき",
+        [K("タコ焼", "たこや"), Kn("き"), K("器", "き")]
+    );
+}
+
+#[test]
 fn furigana_unmatched() {
     // Reading does not match.
     test_case!(
@@ -109,7 +235,7 @@ fn furigana_isolated() {
 fn kana_groups() {
     macro_rules! test_case {
         ($kanji:expr, $expected:expr) => {
-            assert_eq!(groups($kanji).collect::<Vec<_>>(), $expected);
+            assert_eq!(groups($kanji, "").collect::<Vec<_>>(), $expected);
         };
     }
 

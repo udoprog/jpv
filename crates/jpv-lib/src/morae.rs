@@ -53,4 +53,8 @@ fn count_morae() {
     let input = "モーラ";
     let morae: Vec<_> = iter(input).collect();
     assert_eq!(morae, vec!["モ", "ー", "ラ"]);
+
+    for input in ["ふぁ", "ファ", "くゎ", "クヮ"] {
+        assert_eq!(iter(input).collect::<Vec<_>>(), [input]);
+    }
 }
