@@ -85,8 +85,6 @@ pub(crate) enum Message {
     RunningDbus,
     #[message("Running the system integration")]
     RunningSystem,
-    #[message("Handling background event")]
-    HandlingBackgroundEvent,
     #[message("Waiting for background tasks")]
     WaitingForTasks,
     #[message("Unsupported output format: {0}")]

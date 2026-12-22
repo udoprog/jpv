@@ -5,9 +5,12 @@ use std::str::{self, Utf8Error};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
+#[cfg(feature = "reqwest")]
+use std::time::Duration;
 use std::time::Instant;
 
 use because::Context;
+use bytes::Bytes;
 use flate2::read::GzDecoder;
 use lib::config::{Config, IndexFormat};
 use lib::database::{self, Database, Input};
@@ -88,6 +91,8 @@ pub(crate) enum Message {
     Cancelled,
     #[message("Reading {0}")]
     Reading(PathBuf),
+    #[message("Decompressing")]
+    Decompressing,
     #[message("Url doesn't have a trailing component: {0}")]
     UrlMissingName(String),
     #[message("Downloading {url} to {path}")]
@@ -508,7 +513,7 @@ impl Background {
         args: &Args,
         tasks: &mut Tasks,
         state: &State,
-    ) -> Result<()> {
+    ) {
         match event {
             BackgroundEvent::UpdateConfig(mut config, reply) => {
                 // Complement missing index formats.
@@ -589,16 +594,16 @@ impl Background {
                         async move {
                             // Capture the completion handler so that it is dropped with the task.
                             let mut completion = completion;
-                            let token = Token::default();
+                            let cancel = Cancel::default();
 
                             let result = cancellable(
-                                &token,
+                                &cancel,
                                 shutdown,
-                                build(reporter.clone(), &token, &shared.dirs, &to_download, force),
+                                build(reporter.clone(), &cancel, &shared.dirs, &to_download, force),
                             )
                             .await;
 
-                            if token.is_set() {
+                            if cancel.is_set() {
                                 tracing::info!("Cancelled building `{}`", to_download.name);
                                 completion.set_cancelled();
                             } else if let Err(error) = result.context(Message::RebuildingDatabase) {
@@ -609,12 +614,12 @@ impl Background {
                 }
 
                 if started {
-                    self.publish(config, args, state).await?;
+                    if let Err(error) = self.publish(config, args, state).await {
+                        error.log();
+                    }
                 }
             }
         }
-
-        Ok(())
     }
 }
 
@@ -712,7 +717,7 @@ pub fn config_to_download(
 #[must_use = "Must check that the build completed before proceeding"]
 pub(crate) async fn build(
     reporter: Arc<dyn Reporter>,
-    shutdown: &Token,
+    cancel: &Cancel,
     dirs: &Dirs,
     download: &ToDownload,
     force: bool,
@@ -752,7 +757,7 @@ pub(crate) async fn build(
 
     let (path, data) = read_or_download(
         &*reporter,
-        shutdown,
+        cancel,
         download.path.as_deref(),
         dirs,
         &download.url,
@@ -767,7 +772,7 @@ pub(crate) async fn build(
         Some(glosses) => {
             let (path, data) = read_or_download(
                 &*reporter,
-                shutdown,
+                cancel,
                 glosses.path.as_deref(),
                 dirs,
                 &glosses.url,
@@ -791,11 +796,11 @@ pub(crate) async fn build(
     let kind = download.format;
     let name = download.name.clone();
 
-    ensure_running(shutdown)?;
+    cancel.ensure_running()?;
 
     let buf = tokio::task::spawn_blocking({
         let reporter = reporter.clone();
-        let shutdown = shutdown.clone();
+        let shutdown = cancel.token.clone();
         move || {
             let utf8 = || str::from_utf8(&data[..]).context(Message::DecodingDictionary);
 
@@ -828,7 +833,7 @@ pub(crate) async fn build(
         None,
     );
 
-    ensure_running(shutdown)?;
+    cancel.ensure_running()?;
 
     // Replaced in one step, so that an interrupted save leaves the previous
     // index in place rather than a truncated one.
@@ -845,9 +850,44 @@ pub(crate) async fn build(
     Ok(true)
 }
 
-/// Drive `future`, setting `token` once `shutdown` is signalled so that the
+/// Tells a build to stop.
+///
+/// Blocking code polls the token, while async code can also wait for the signal
+/// and so stop in the middle of something which makes no progress.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    token: Token,
+    signal: watch::Sender<bool>,
+}
+
+impl Cancel {
+    fn set(&self) {
+        self.token.set();
+        self.signal.send_replace(true);
+    }
+
+    fn is_set(&self) -> bool {
+        self.token.is_set()
+    }
+
+    fn ensure_running(&self) -> Result<()> {
+        if self.is_set() {
+            return Err(Message::Cancelled.into());
+        }
+
+        Ok(())
+    }
+
+    #[cfg(feature = "reqwest")]
+    async fn wait(&self) {
+        // Only fails once the sender is gone, and it is borrowed here.
+        let _ = self.signal.subscribe().wait_for(|set| *set).await;
+    }
+}
+
+/// Drive `future`, setting `cancel` once `shutdown` is signalled so that the
 /// future can wind down.
-async fn cancellable<F>(token: &Token, shutdown: oneshot::Receiver<()>, future: F) -> F::Output
+async fn cancellable<F>(cancel: &Cancel, shutdown: oneshot::Receiver<()>, future: F) -> F::Output
 where
     F: std::future::Future,
 {
@@ -856,18 +896,10 @@ where
     tokio::select! {
         output = &mut future => output,
         Ok(()) = shutdown => {
-            token.set();
+            cancel.set();
             future.await
         }
     }
-}
-
-fn ensure_running(shutdown: &Token) -> Result<()> {
-    if shutdown.is_set() {
-        return Err(Message::Cancelled.into());
-    }
-
-    Ok(())
 }
 
 async fn write_atomic<T>(path: &Path, data: T) -> Result<T>
@@ -892,71 +924,120 @@ where
 
 async fn read_or_download(
     reporter: &dyn Reporter,
-    shutdown: &Token,
+    cancel: &Cancel,
     path: Option<&Path>,
     dirs: &Dirs,
     url: &str,
     force: bool,
 ) -> Result<(PathBuf, Vec<u8>)> {
-    let (path, bytes) = match path {
-        Some(path) => {
-            let bytes = fs::read(path)
-                .await
-                .with_context(|| Message::Reading(path.to_owned()))?;
-            (path.to_owned(), bytes)
-        }
-        None => {
-            let Some((_, name)) = url.rsplit_once('/') else {
-                return Err(Message::UrlMissingName(url.to_owned()).into());
-            };
+    if let Some(path) = path {
+        let (len, data) = read_gzip(path).await?;
+        reporter.instrument_end(len);
+        return Ok((path.to_owned(), data));
+    }
 
-            let hash = crate::hash::hash(url);
-            let path = dirs.cache_dir(format!("{hash:08x}-{name}"));
-
-            let bytes = if !path.is_file() || force {
-                download(reporter, shutdown, url, &path)
-                    .await
-                    .with_context(|| Message::Downloading {
-                        url: url.to_owned(),
-                        path: path.clone(),
-                    })?
-            } else {
-                fs::read(&path)
-                    .await
-                    .with_context(|| Message::Reading(path.clone()))?
-            };
-
-            (path, bytes)
-        }
+    let Some((_, name)) = url.rsplit_once('/') else {
+        return Err(Message::UrlMissingName(url.to_owned()).into());
     };
 
-    reporter.instrument_end(bytes.len());
+    let hash = crate::hash::hash(url);
+    let path = dirs.cache_dir(format!("{hash:08x}-{name}"));
 
-    let mut input = GzDecoder::new(&bytes[..]);
-    let mut bytes = Vec::new();
-    input
-        .read_to_end(&mut bytes)
-        .with_context(|| Message::Path(path.clone()))?;
-    Ok((path, bytes))
-}
-
-#[cfg(not(feature = "reqwest"))]
-async fn download(_: &dyn Reporter, _: &Token, _: &str, _: &Path) -> Result<Vec<u8>> {
-    Err(Message::DownloadingUnsupported.into())
-}
-
-#[cfg(feature = "reqwest")]
-async fn download(
-    reporter: &dyn Reporter,
-    shutdown: &Token,
-    url: &str,
-    path: &Path,
-) -> Result<Vec<u8>> {
-    use reqwest::Method;
+    if !force && path.is_file() {
+        match read_gzip(&path).await {
+            Ok((len, data)) => {
+                reporter.instrument_end(len);
+                return Ok((path, data));
+            }
+            Err(error) => {
+                tracing::warn!("Downloading again, since the cached file is unusable: {error:#}");
+            }
+        }
+    }
 
     tracing::info!("Downloading {url} to {}", path.display());
 
+    let (len, data) = async {
+        let bytes = Bytes::from(download(reporter, cancel, url).await?);
+        // Decompressed before it is cached, so that something which is not a
+        // dictionary is never read back.
+        let data = gunzip(bytes.clone()).await?;
+        cancel.ensure_running()?;
+        let bytes = write_atomic(&path, bytes).await?;
+        Ok::<_, Error>((bytes.len(), data))
+    }
+    .await
+    .with_context(|| Message::Downloading {
+        url: url.to_owned(),
+        path: path.clone(),
+    })?;
+
+    reporter.instrument_end(len);
+    Ok((path, data))
+}
+
+/// Read a gzip file, returning its size on disk and its decompressed content.
+async fn read_gzip(path: &Path) -> Result<(usize, Vec<u8>)> {
+    let bytes = fs::read(path)
+        .await
+        .with_context(|| Message::Reading(path.to_owned()))?;
+    let len = bytes.len();
+    let data = gunzip(bytes.into())
+        .await
+        .with_context(|| Message::Path(path.to_owned()))?;
+    Ok((len, data))
+}
+
+async fn gunzip(bytes: Bytes) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let mut data = Vec::new();
+        GzDecoder::new(&bytes[..])
+            .read_to_end(&mut data)
+            .context(Message::Decompressing)?;
+        Ok(data)
+    })
+    .await
+    .context(Message::BlockingTask)?
+}
+
+#[cfg(not(feature = "reqwest"))]
+async fn download(_: &dyn Reporter, _: &Cancel, _: &str) -> Result<Vec<u8>> {
+    Err(Message::DownloadingUnsupported.into())
+}
+
+/// Download `url`, giving up as soon as `cancel` is set.
+#[cfg(feature = "reqwest")]
+async fn download(reporter: &dyn Reporter, cancel: &Cancel, url: &str) -> Result<Vec<u8>> {
+    tokio::select! {
+        result = fetch(reporter, url, Timeouts::default()) => result,
+        () = cancel.wait() => Err(Message::Cancelled.into()),
+    }
+}
+
+#[cfg(feature = "reqwest")]
+struct Timeouts {
+    connect: Duration,
+    /// The longest to wait without receiving anything.
+    read: Duration,
+}
+
+#[cfg(feature = "reqwest")]
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(30),
+            read: Duration::from_secs(60),
+        }
+    }
+}
+
+#[cfg(feature = "reqwest")]
+async fn fetch(reporter: &dyn Reporter, url: &str, timeouts: Timeouts) -> Result<Vec<u8>> {
+    use reqwest::{Method, Response};
+
     let client = reqwest::ClientBuilder::new()
+        .connect_timeout(timeouts.connect)
+        .read_timeout(timeouts.read)
         .build()
         .context(Message::BuildingClient)?;
 
@@ -969,6 +1050,7 @@ async fn download(
     let mut response = client
         .execute(request)
         .await
+        .and_then(Response::error_for_status)
         .context(Message::SendingRequest)?;
 
     let total = response
@@ -980,14 +1062,11 @@ async fn download(
     reporter.instrument_start(module_path!(), &format!("Downloading {url}"), total);
 
     while let Some(chunk) = response.chunk().await.context(Message::ReadingResponse)? {
-        ensure_running(shutdown)?;
         data.extend_from_slice(chunk.as_ref());
         reporter.instrument_progress(chunk.as_ref().len());
     }
 
-    // Only a complete download is cached, so a cancelled one is fetched
-    // again rather than read back truncated.
-    write_atomic(path, data).await
+    Ok(data)
 }
 
 async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
@@ -1021,23 +1100,26 @@ pub(crate) mod tests {
     use lib::config::{Config, IndexFormat};
     use lib::database::Database;
     use lib::reporter::EmptyReporter;
-    use lib::token::Token;
     use lib::Dirs;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::{
-        build, config_to_download, Background, BackgroundEvent, DownloadOverrides, Install, State,
-        ToDownload,
+        build, config_to_download, Background, BackgroundEvent, Cancel, DownloadOverrides, Install,
+        State, ToDownload,
     };
     use crate::system::SystemEvents;
     use crate::tasks::Tasks;
     use crate::Args;
 
-    fn kradfile(dir: &Path) -> ToDownload {
-        let source = dir.join("kradfile.gz");
+    fn kradfile_gz() -> Vec<u8> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(b"# empty\n").unwrap();
-        std::fs::write(&source, encoder.finish().unwrap()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn kradfile(dir: &Path) -> ToDownload {
+        let source = dir.join("kradfile.gz");
+        std::fs::write(&source, kradfile_gz()).unwrap();
 
         ToDownload {
             name: "kradfile".into(),
@@ -1057,7 +1139,7 @@ pub(crate) mod tests {
 
         assert!(build(
             Arc::new(EmptyReporter),
-            &Token::default(),
+            &Cancel::default(),
             &dirs,
             &download,
             false
@@ -1066,11 +1148,11 @@ pub(crate) mod tests {
         .unwrap());
         let built = std::fs::read(&download.index_path).unwrap();
 
-        let token = Token::default();
-        token.set();
+        let cancel = Cancel::default();
+        cancel.set();
 
         assert!(
-            build(Arc::new(EmptyReporter), &token, &dirs, &download, true)
+            build(Arc::new(EmptyReporter), &cancel, &dirs, &download, true)
                 .await
                 .is_err()
         );
@@ -1188,8 +1270,7 @@ pub(crate) mod tests {
         let event = receiver.recv().await.unwrap();
         background
             .handle_event(event, &ARGS, &mut tasks, &state)
-            .await
-            .unwrap();
+            .await;
 
         config.ocr = false;
 
@@ -1197,8 +1278,7 @@ pub(crate) mod tests {
             let event = receiver.recv().await.unwrap();
             background
                 .handle_event(event, &ARGS, &mut tasks, &state)
-                .await
-                .unwrap();
+                .await;
         });
 
         let saved = saved.unwrap();
@@ -1241,8 +1321,7 @@ pub(crate) mod tests {
             let event = receiver.recv().await.unwrap();
             background
                 .handle_event(event, &ARGS, &mut tasks, &state)
-                .await
-                .unwrap();
+                .await;
         });
 
         let error = result.unwrap_err().to_string();
@@ -1255,13 +1334,338 @@ pub(crate) mod tests {
                 let event = receiver.recv().await.unwrap();
                 background
                     .handle_event(event, &ARGS, &mut tasks, &state)
-                    .await
-                    .unwrap();
+                    .await;
             });
 
             assert!(result.is_err());
             assert!(!background.capture_clipboard());
             assert_eq!(background.config(), config);
+        }
+    }
+
+    #[tokio::test]
+    async fn build_with_nothing_to_do_is_not_left_installing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = kradfile_config(dir.path());
+        let (background, state, mut receiver) = service(dir.path(), config);
+        let mut tasks = Tasks::new();
+
+        // The second one finds the index of the first.
+        for _ in 0..2 {
+            background.install(Install::default());
+            let event = receiver.recv().await.unwrap();
+            background
+                .handle_event(event, &ARGS, &mut tasks, &state)
+                .await;
+            assert!(background.installing().contains("kradfile"));
+
+            let completed = tasks.wait().await.unwrap();
+            background.complete_task(completed, &ARGS, &state).await;
+            assert!(background.installing().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_reopen_does_not_stop_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        // Indexes cannot be listed in a file.
+        std::fs::write(dir.path().join("data"), b"").unwrap();
+
+        let config = kradfile_config(dir.path());
+        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let mut tasks = Tasks::new();
+
+        assert!(background
+            .publish(config.clone(), &ARGS, &state)
+            .await
+            .is_err());
+
+        background.install(Install::default());
+        let event = receiver.recv().await.unwrap();
+        background
+            .handle_event(event, &ARGS, &mut tasks, &state)
+            .await;
+
+        let completed = tasks.wait().await.unwrap();
+        background.complete_task(completed, &ARGS, &state).await;
+        assert!(background.installing().is_empty());
+        assert_eq!(background.config(), config);
+    }
+
+    #[cfg(feature = "reqwest")]
+    mod download {
+        use std::future::{pending, Future};
+        use std::time::Duration;
+
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+
+        use super::super::{fetch, Timeouts};
+        use super::*;
+
+        enum Answer {
+            Unavailable,
+            Body(Vec<u8>),
+            /// Send part of the body and go quiet.
+            Stall,
+            /// Never answer the request.
+            Silence,
+        }
+
+        /// Give one answer to each connection, and refuse any beyond that.
+        ///
+        /// Returns the URL to download, and a channel which is sent to once
+        /// each answer has been given.
+        async fn serve<const N: usize>(
+            answers: [Answer; N],
+        ) -> (String, mpsc::UnboundedReceiver<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/kradfile.gz", listener.local_addr().unwrap());
+            let (sender, answered) = mpsc::unbounded_channel();
+
+            tokio::spawn(async move {
+                let mut open = Vec::new();
+
+                for answer in answers {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+
+                    while stream.read_line(&mut line).await.unwrap() > 2 {
+                        line.clear();
+                    }
+
+                    let (status, len, body) = match answer {
+                        Answer::Unavailable => {
+                            ("503 Service Unavailable", 4, Some(b"busy".to_vec()))
+                        }
+                        Answer::Body(body) => ("200 OK", body.len(), Some(body)),
+                        Answer::Stall => ("200 OK", 1000, Some(b"hello".to_vec())),
+                        Answer::Silence => ("", 0, None),
+                    };
+
+                    if let Some(body) = body {
+                        let head = format!(
+                            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n"
+                        );
+                        stream.write_all(head.as_bytes()).await.unwrap();
+                        stream.write_all(&body).await.unwrap();
+                        stream.flush().await.unwrap();
+                    }
+
+                    open.push(stream);
+                    let _ = sender.send(());
+                }
+
+                drop(listener);
+                pending::<()>().await;
+            });
+
+            (url, answered)
+        }
+
+        /// Fail rather than hang, well before the real timeouts.
+        async fn soon<F>(future: F) -> F::Output
+        where
+            F: Future,
+        {
+            tokio::time::timeout(Duration::from_secs(20), future)
+                .await
+                .expect("should not hang")
+        }
+
+        async fn try_build(dir: &Path, url: &str) -> super::super::Result<bool> {
+            let download = ToDownload {
+                url: url.to_owned(),
+                path: None,
+                ..kradfile(dir)
+            };
+
+            soon(build(
+                Arc::new(EmptyReporter),
+                &Cancel::default(),
+                &Dirs::in_root(dir),
+                &download,
+                false,
+            ))
+            .await
+        }
+
+        fn cached(dir: &Path) -> Vec<Vec<u8>> {
+            let Ok(entries) = std::fs::read_dir(dir.join("cache")) else {
+                return Vec::new();
+            };
+
+            entries
+                .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+                .collect()
+        }
+
+        fn url_config(dir: &Path, url: &str) -> Config {
+            let mut config = kradfile_config(dir);
+            let index = config.indexes.get_mut("kradfile").unwrap();
+            index.url = url.to_owned();
+            index.path = None;
+            config
+        }
+
+        #[tokio::test]
+        async fn error_page_is_not_cached() {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, _answered) = serve([Answer::Unavailable, Answer::Body(kradfile_gz())]).await;
+
+            let error = try_build(dir.path(), &url).await.unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains("503"), "{error}");
+            assert!(cached(dir.path()).is_empty());
+
+            assert!(try_build(dir.path(), &url).await.unwrap());
+            assert_eq!(cached(dir.path()), [kradfile_gz()]);
+        }
+
+        #[tokio::test]
+        async fn only_gzip_is_cached() {
+            let dir = tempfile::tempdir().unwrap();
+            let page = b"<html></html>".to_vec();
+            let mut truncated = kradfile_gz();
+            truncated.pop();
+
+            let (url, _answered) = serve([
+                Answer::Body(page),
+                Answer::Body(truncated),
+                Answer::Body(Vec::new()),
+            ])
+            .await;
+
+            for _ in 0..3 {
+                assert!(try_build(dir.path(), &url).await.is_err());
+                assert!(cached(dir.path()).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn unusable_cached_file_is_replaced() {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, _answered) = serve([Answer::Body(kradfile_gz())]).await;
+
+            let hash = crate::hash::hash(&url);
+            let path = Dirs::in_root(dir.path()).cache_dir(format!("{hash:08x}-kradfile.gz"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"busy").unwrap();
+
+            assert!(try_build(dir.path(), &url).await.unwrap());
+            assert_eq!(cached(dir.path()), [kradfile_gz()]);
+
+            // Nothing answers any more, so this reads the cached file.
+            std::fs::remove_file(kradfile(dir.path()).index_path).unwrap();
+            assert!(try_build(dir.path(), &url).await.unwrap());
+        }
+
+        #[tokio::test]
+        async fn quiet_server_times_out() {
+            let (url, _answered) = serve([Answer::Stall, Answer::Silence]).await;
+
+            for _ in 0..2 {
+                let timeouts = Timeouts {
+                    read: Duration::from_millis(100),
+                    ..Timeouts::default()
+                };
+
+                let error = soon(fetch(&EmptyReporter, &url, timeouts))
+                    .await
+                    .unwrap_err();
+                let error = format!("{error:#}");
+                assert!(error.contains("timed out"), "{error}");
+            }
+        }
+
+        #[tokio::test]
+        async fn stalled_download_is_cancelled() {
+            for answer in [Answer::Stall, Answer::Silence] {
+                let dir = tempfile::tempdir().unwrap();
+                let (url, mut answered) = serve([answer]).await;
+                let config = url_config(dir.path(), &url);
+                let (background, state, mut receiver) = service(dir.path(), config);
+                let mut tasks = Tasks::new();
+
+                background.install(Install::default());
+                let event = receiver.recv().await.unwrap();
+                background
+                    .handle_event(event, &ARGS, &mut tasks, &state)
+                    .await;
+                soon(answered.recv()).await.unwrap();
+
+                background.cancel_task("build:kradfile".to_owned());
+                let event = receiver.recv().await.unwrap();
+                background
+                    .handle_event(event, &ARGS, &mut tasks, &state)
+                    .await;
+
+                let completed = soon(tasks.wait()).await.unwrap();
+                assert!(completed.cancelled());
+                assert!(cached(dir.path()).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn stalled_download_does_not_block_shutdown() {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, mut answered) = serve([Answer::Stall]).await;
+            let config = url_config(dir.path(), &url);
+            let (background, state, mut receiver) = service(dir.path(), config);
+            let mut tasks = Tasks::new();
+
+            background.install(Install::default());
+            let event = receiver.recv().await.unwrap();
+            background
+                .handle_event(event, &ARGS, &mut tasks, &state)
+                .await;
+            soon(answered.recv()).await.unwrap();
+
+            soon(tasks.finish()).await;
+        }
+
+        #[tokio::test]
+        async fn rebuild_all_skips_what_is_running() {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, _answered) = serve([Answer::Stall]).await;
+
+            let mut config = url_config(dir.path(), &url);
+            let local = kradfile_config(dir.path()).indexes["kradfile"].clone();
+            config.indexes.insert("a0".to_owned(), local.clone());
+            config.indexes.insert("z9".to_owned(), local);
+
+            let (background, state, mut receiver) = service(dir.path(), config);
+            let mut tasks = Tasks::new();
+
+            for filter in [Some(vec!["kradfile".to_owned()]), None] {
+                background.install(Install {
+                    filter,
+                    force: true,
+                });
+                let event = receiver.recv().await.unwrap();
+                background
+                    .handle_event(event, &ARGS, &mut tasks, &state)
+                    .await;
+            }
+
+            assert_eq!(
+                background.installing().into_iter().collect::<Vec<_>>(),
+                ["a0", "kradfile", "z9"]
+            );
+
+            for _ in 0..2 {
+                let completed = soon(tasks.wait()).await.unwrap();
+                background.complete_task(completed, &ARGS, &state).await;
+            }
+
+            assert_eq!(
+                background.installing().into_iter().collect::<Vec<_>>(),
+                ["kradfile"]
+            );
+
+            soon(tasks.finish()).await;
         }
     }
 
@@ -1307,7 +1711,7 @@ pub(crate) mod tests {
                 tokio::select! {
                     _ = toggles.as_mut() => break,
                     Some(event) = receiver.recv() => {
-                        background.handle_event(event, &ARGS, &mut tasks, &state).await.unwrap();
+                        background.handle_event(event, &ARGS, &mut tasks, &state).await;
                     }
                     completed = tasks.wait() => {
                         background.complete_task(completed.unwrap(), &ARGS, &state).await;

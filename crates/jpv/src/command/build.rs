@@ -5,11 +5,10 @@ use clap::Parser;
 
 use lib::config::Config;
 use lib::reporter::EmptyReporter;
-use lib::token::Token;
 use lib::Dirs;
 
 use super::{Message, Result};
-use crate::background::DownloadOverrides;
+use crate::background::{Cancel, DownloadOverrides};
 use crate::Args;
 
 #[derive(Parser)]
@@ -49,7 +48,7 @@ pub(crate) async fn run(
         let tracing_reporter = Arc::new(EmptyReporter);
         crate::background::build(
             tracing_reporter,
-            &Token::default(),
+            &Cancel::default(),
             dirs,
             &to_download,
             force_all || build_args.force.contains(&to_download.name),

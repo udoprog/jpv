@@ -221,7 +221,7 @@ pub(crate) async fn run(
                 shutdown.notify_waiters();
             }
             Some(event) = receiver.recv() => {
-                background.handle_event(event, args, &mut tasks, &state).await.context(Message::HandlingBackgroundEvent)?;
+                background.handle_event(event, args, &mut tasks, &state).await;
             }
             result = tasks.wait() => {
                 let completed = result.context(Message::WaitingForTasks)?;
