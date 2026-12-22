@@ -113,7 +113,7 @@ pub(crate) unsafe fn open(
 
 /// A managed tesseract string.
 ///
-/// This derferences to `str`.
+/// This dereferences to `str`.
 pub struct TesseractString {
     inner: Arc<Api>,
     base: *mut c_char,

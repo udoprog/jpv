@@ -51,7 +51,7 @@ impl Tasks {
     /// Spawn a unique task with the given name.
     ///
     /// This returns a tuple of a oneshot that will be signalled if the task
-    /// needs to be cancelled, or a completion handler that must be dropped once
+    /// needs to be cancelled, and a completion handler that must be dropped once
     /// the task has completed.
     pub(crate) fn unique_task(
         &mut self,

@@ -329,7 +329,7 @@ impl Background {
         self.mutable.read().await.database.clone()
     }
 
-    /// Mark the given task as completed.
+    /// Mark the given task as started.
     pub(crate) fn start_task(&self, completed: &TaskCompletion, steps: usize) {
         let Some(name) = completed.name() else {
             return;
@@ -626,7 +626,6 @@ pub(crate) async fn build(
 ) -> Result<bool> {
     ensure_parent_dir(&download.index_path).await?;
 
-    // SAFETY: We are the only ones calling this function now.
     let result = lib::data::open(&download.index_path);
 
     match result {

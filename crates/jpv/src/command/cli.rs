@@ -21,11 +21,11 @@ use crate::Args;
 pub(crate) struct CliArgs {
     #[arg(long)]
     long: Option<PathBuf>,
-    /// Filter by parts of speech. If no arguments are specified, will filter by
-    /// entries which matches all specified parts of speech.
+    /// Filter by parts of speech. Can be specified more than once, in which
+    /// case entries must match all of them.
     #[arg(long = "pos", name = "pos")]
     parts_of_speech: Vec<String>,
-    /// List available parts of speech options an exit.
+    /// List available parts of speech options and exit.
     #[arg(long)]
     list_pos: bool,
     /// Perform inflection.
@@ -89,7 +89,6 @@ pub(crate) async fn run(
         return Ok(());
     }
 
-    // SAFETY: we know this is only initialized once here exclusively.
     let indexes =
         data::open_from_args(&args.index[..], dirs).context(Message::OpeningDatabaseFiles)?;
     let db = Database::open(indexes, &config).context(Message::OpeningDatabase)?;

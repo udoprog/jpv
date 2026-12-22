@@ -116,7 +116,6 @@ pub(crate) async fn run(
     let local_addr = listener.local_addr().context(Message::LocalAddress)?;
     let local_port = web::PORT.unwrap_or(local_addr.port());
 
-    // SAFETY: we know this is only initialized once here exclusively.
     let indexes =
         data::open_from_args(&args.index[..], &dirs).context(Message::OpeningDatabaseFiles)?;
     let db = lib::database::Database::open(indexes, &config).context(Message::OpeningDatabase)?;

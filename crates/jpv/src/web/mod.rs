@@ -303,7 +303,7 @@ async fn config(Extension(bg): Extension<Background>) -> RequestResult<Json<Conf
     Ok(Json(bg.config().await))
 }
 
-/// Read the current service configuration.
+/// Update the current service configuration.
 async fn update_config(
     Extension(bg): Extension<Background>,
     axum::Json(config): axum::Json<Config>,

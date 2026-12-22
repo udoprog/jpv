@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::error::{Error, Message};
 
-/// Open the tesseract API, all though it is never supported with the fake implementation.
+/// Open the tesseract API, which is never supported by this implementation.
 pub fn open(_: &str) -> Result<Tesseract, Error> {
     Err(Error::from(Message::Unsupported))
 }
