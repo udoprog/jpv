@@ -8,8 +8,9 @@ use crate::config::Config;
 use crate::inflection::{Inflection, Reading};
 use crate::reporter::EmptyReporter;
 use crate::token::Token;
+use crate::PartOfSpeech;
 
-use super::{build, Database, InflectionData, Input, Location, PhraseIndex, Source};
+use super::{build, Database, Entry, Id, InflectionData, Input, Location, PhraseIndex, Source};
 
 const KANJIDIC2: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <kanjidic2>
@@ -51,41 +52,19 @@ const KANJIDIC2: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// index.
 #[test]
 fn kanjidic2_round_trip() -> Result<()> {
-    let buf = build(
-        &EmptyReporter,
-        &Token::default(),
-        "kanjidic2",
-        Input::Kanjidic2(KANJIDIC2),
-    )?;
+    let (_temp, db) = open(Input::Kanjidic2(KANJIDIC2))?;
 
-    let path = std::env::temp_dir().join(format!(
-        "jpv-lib-test-{}-kanjidic2.index",
-        std::process::id()
-    ));
-    fs::write(&path, buf.as_slice())?;
-
-    let result = (|| {
-        let data = crate::data::open(&path)?;
-        let db = Database::open(
-            [(data, Location::Path(path.clone().into()))],
-            &Config::default(),
-        )?;
-
-        let c = db.literal_to_kanji("亜")?.expect("missing character");
-        assert_eq!(c.literal, "亜");
-        assert_eq!(c.misc.grade, Some(8));
-        assert_eq!(c.misc.freq, None);
-        assert_eq!(c.misc.jlpt, None);
-        assert_eq!(c.dictionary_references[0].volume, None);
-        assert_eq!(c.query_codes[0].skip_misclass, None);
-        assert_eq!(c.meanings[0].lang, None);
-        assert_eq!(c.meanings[1].lang, Some("fr"));
-        assert_eq!(c.readings[0].text, "ア");
-        Ok(())
-    })();
-
-    fs::remove_file(&path)?;
-    result
+    let c = db.literal_to_kanji("亜")?.expect("missing character");
+    assert_eq!(c.literal, "亜");
+    assert_eq!(c.misc.grade, Some(8));
+    assert_eq!(c.misc.freq, None);
+    assert_eq!(c.misc.jlpt, None);
+    assert_eq!(c.dictionary_references[0].volume, None);
+    assert_eq!(c.query_codes[0].skip_misclass, None);
+    assert_eq!(c.meanings[0].lang, None);
+    assert_eq!(c.meanings[1].lang, Some("fr"));
+    assert_eq!(c.readings[0].text, "ア");
+    Ok(())
 }
 
 const JMDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -164,20 +143,22 @@ fn open_jmdict() -> Result<(TempIndex, Database)> {
 }
 
 fn open_jmdict_with(jmdict: &str, glosses: Option<&str>) -> Result<(TempIndex, Database)> {
+    open(Input::Jmdict { jmdict, glosses })
+}
+
+fn open(input: Input<'_>) -> Result<(TempIndex, Database)> {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-    let buf = build(
-        &EmptyReporter,
-        &Token::default(),
-        "jmdict",
-        Input::Jmdict { jmdict, glosses },
-    )?;
+    // Only indexes named in the default configuration are enabled.
+    let name = match &input {
+        Input::Kanjidic2(..) => "kanjidic2",
+        _ => "jmdict",
+    };
+
+    let buf = build(&EmptyReporter, &Token::default(), name, input)?;
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "jpv-lib-test-{}-{id}-jmdict.index",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("jpv-lib-test-{}-{id}.index", std::process::id()));
     fs::write(&path, buf.as_slice())?;
 
     let temp = TempIndex(path.clone());
@@ -616,5 +597,169 @@ fn search_romaji() -> Result<()> {
 
     let analyzed = db.analyze("ryôriwo", 0)?;
     assert!(analyzed.iter().any(|&(_, text)| text == "ryôri"));
+    Ok(())
+}
+
+fn sequences(db: &Database, ids: Vec<Id>) -> Result<Vec<u64>> {
+    let mut output = Vec::new();
+
+    for id in ids {
+        if let Entry::Phrase(entry) = db.entry_at(id)? {
+            output.push(entry.sequence);
+        }
+    }
+
+    output.sort();
+    output.dedup();
+    Ok(output)
+}
+
+#[test]
+fn lookup_wildcards() -> Result<()> {
+    let (_temp, db) = open_jmdict()?;
+
+    for query in [
+        "た*",
+        "*べ*",
+        "た*べ*",
+        "*た*べ*",
+        "た**べ**",
+        "＊べ＊",
+        "*べる",
+        "た*る",
+        "*ab*r*",
+    ] {
+        let found = sequences(&db, db.lookup(query)?)?;
+        assert!(found.contains(&1358280), "query: {query}");
+    }
+
+    for query in ["*べ", "た*べ", "*べ*べ*", "べ*"] {
+        let found = sequences(&db, db.lookup(query)?)?;
+        assert!(!found.contains(&1358280), "query: {query}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn lookup_empty() -> Result<()> {
+    let (_temp, db) = open_jmdict()?;
+    assert!(db.lookup("")?.is_empty());
+    assert_eq!(sequences(&db, db.lookup("*")?)?.len(), 10);
+    Ok(())
+}
+
+#[test]
+fn search_ignores_case() -> Result<()> {
+    let (_temp, db) = open_jmdict()?;
+
+    for query in ["to eat", "To eat", "TO EAT", "To e*", "Taberu"] {
+        let result = db.search(query)?;
+        assert_eq!(result.phrases.len(), 1, "query: {query}");
+        assert_eq!(result.phrases[0].1.sequence, 1358280, "query: {query}");
+    }
+
+    let (_temp, db) = open_jmdict_with(JMDICT_ROMAJI, None)?;
+
+    for query in ["tokyo", "Tokyo", "TOKYO", "Tôkyô", "TŌKYŌ"] {
+        let result = db.search(query)?;
+        assert_eq!(result.phrases.len(), 1, "query: {query}");
+        assert_eq!(result.phrases[0].1.sequence, 1447690, "query: {query}");
+    }
+
+    let (_temp, db) = open(Input::Kanjidic2(KANJIDIC2))?;
+
+    for query in ["asia", "Asia"] {
+        assert_eq!(db.search(query)?.characters.len(), 1, "query: {query}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn search_unfinished_tag() -> Result<()> {
+    let (_temp, db) = open_jmdict()?;
+
+    for (query, expected) in [("たべる #", 1), ("たべる #v1", 1), ("たべる #n", 0)] {
+        assert_eq!(db.search(query)?.phrases.len(), expected, "query: {query}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn by_several_parts_of_speech() -> Result<()> {
+    const JMDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMdict>
+<entry>
+<ent_seq>1</ent_seq>
+<r_ele><reb>みどり</reb></r_ele>
+<sense><pos>&n;</pos><pos>&adj-no;</pos><gloss>green</gloss></sense>
+</entry>
+<entry>
+<ent_seq>2</ent_seq>
+<r_ele><reb>ねこ</reb></r_ele>
+<sense><pos>&n;</pos><gloss>cat</gloss></sense>
+</entry>
+<entry>
+<ent_seq>3</ent_seq>
+<r_ele><reb>なみ</reb></r_ele>
+<sense><pos>&adj-no;</pos><gloss>average</gloss></sense>
+</entry>
+</JMdict>
+"#;
+
+    let (_temp, db) = open_jmdict_with(JMDICT, None)?;
+
+    for (keywords, expected) in [
+        (&["n"][..], &[1, 2][..]),
+        (&["adj-no"], &[1, 3]),
+        (&["n", "adj-no"], &[1]),
+        // Nothing in the index is an adverb.
+        (&["n", "adv"], &[]),
+        (&["adv", "n"], &[]),
+        (&["n", "adj-no", "adv"], &[]),
+    ] {
+        let mut pos = fixed_map::Set::new();
+
+        for keyword in keywords {
+            pos.insert(PartOfSpeech::parse_keyword(keyword).expect("unknown part of speech"));
+        }
+
+        assert_eq!(
+            sequences(&db, db.by_pos(pos)?)?,
+            expected,
+            "parts of speech: {keywords:?}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn search_readings() -> Result<()> {
+    let kanjidic2 = KANJIDIC2.replace(
+        r#"<reading r_type="ja_on">ア</reading>"#,
+        r#"<reading r_type="ja_kun">は.む</reading>
+<reading r_type="ja_kun">ひと-</reading>
+<reading r_type="ja_kun">-づ.け</reading>
+<reading r_type="ja_on">-ネン</reading>"#,
+    );
+
+    let (_temp, db) = open(Input::Kanjidic2(&kanjidic2))?;
+
+    for query in [
+        "はむ", "ハム", "hamu", "は", "ひと", "ヒト", "hito", "づけ", "づ", "ネン", "ねん", "nen",
+    ] {
+        assert_eq!(db.search(query)?.characters.len(), 1, "query: {query}");
+    }
+
+    for query in ["は.む", "ひと-", "-づ.け", "-づ", "-ネン"] {
+        assert!(db.lookup(query)?.is_empty(), "query: {query}");
+    }
+
+    // The entry itself keeps the reading as written.
+    let c = db.literal_to_kanji("亜")?.expect("missing character");
+    assert_eq!(c.readings[0].text, "は.む");
     Ok(())
 }

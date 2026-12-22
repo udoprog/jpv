@@ -569,7 +569,11 @@ pub fn build(
                 for reading in &c.readings {
                     match reading.ty {
                         "ja_kun" => {
-                            if let Some((prefix, _)) = reading.text.split_once('.') {
+                            // Affixes are marked with `-`, and okurigana is
+                            // separated with `.`.
+                            let text = reading.text.trim_matches('-');
+
+                            if let Some((prefix, _)) = text.split_once('.') {
                                 let a = stored::Id::kanji(kanji_ref, KanjiIndex::KunyomiRomanize);
                                 let b = stored::Id::kanji(kanji_ref, KanjiIndex::KunyomiKatakana);
                                 other_readings(&mut lookup, prefix, a, b, |s| s.katakana());
@@ -579,17 +583,26 @@ pub fn build(
 
                             let a = stored::Id::kanji(kanji_ref, KanjiIndex::KunyomiFullRomanized);
                             let b = stored::Id::kanji(kanji_ref, KanjiIndex::KunyomiFullKatakana);
-                            other_readings(&mut lookup, reading.text, a, b, |s| s.katakana());
+
+                            let full = if text.contains('.') {
+                                Cow::Owned(text.replace('.', ""))
+                            } else {
+                                Cow::Borrowed(text)
+                            };
+
+                            other_readings(&mut lookup, &full, a, b, |s| s.katakana());
 
                             let id = stored::Id::kanji(kanji_ref, KanjiIndex::KunyomiFullHiragana);
-                            lookup.push((Cow::Borrowed(reading.text), id));
+                            lookup.push((full, id));
                         }
                         "ja_on" => {
+                            let text = reading.text.trim_matches('-');
+
                             let a = stored::Id::kanji(kanji_ref, KanjiIndex::OnyomiRomanized);
                             let b = stored::Id::kanji(kanji_ref, KanjiIndex::OnyomiHiragana);
-                            other_readings(&mut lookup, reading.text, a, b, |s| s.hiragana());
+                            other_readings(&mut lookup, text, a, b, |s| s.hiragana());
                             let id = stored::Id::kanji(kanji_ref, KanjiIndex::OnyomiKatakana);
-                            lookup.push((Cow::Borrowed(reading.text), id));
+                            lookup.push((Cow::Borrowed(text), id));
                         }
                         _ => {
                             let id = stored::Id::kanji(kanji_ref, KanjiIndex::Other);
@@ -1015,11 +1028,18 @@ fn expand_long_vowels(input: &str) -> Cow<'_, str> {
     Cow::Owned(input.replace(['ô', 'ō'], "ou").replace(['û', 'ū'], "uu"))
 }
 
-/// Other spellings to look up for a query containing romaji.
-fn romaji_spellings(query: &str) -> Vec<String> {
+/// Other spellings to look up for a query containing capitals or romaji.
+fn other_spellings(query: &str) -> Vec<String> {
     let mut output = Vec::new();
 
-    let expanded = expand_long_vowels(query);
+    // Meanings and romanized readings are indexed in lowercase.
+    let lowercase = query.to_lowercase();
+
+    if lowercase != query {
+        output.push(lowercase.clone());
+    }
+
+    let expanded = expand_long_vowels(&lowercase);
 
     if !expanded.bytes().any(|b| b.is_ascii_alphabetic()) {
         return output;
@@ -1027,7 +1047,7 @@ fn romaji_spellings(query: &str) -> Vec<String> {
 
     // Every reading is indexed in katakana, including those written in
     // hiragana.
-    let katakana = normalize_to_kana(query, |s| s.katakana());
+    let katakana = normalize_to_kana(&lowercase, |s| s.katakana());
 
     if let Cow::Owned(expanded) = expanded {
         output.push(expanded);
@@ -1040,7 +1060,7 @@ fn romaji_spellings(query: &str) -> Vec<String> {
     output
 }
 
-/// The source to report for something found through [`romaji_spellings`].
+/// The source to report for something found through [`other_spellings`].
 fn romanized_source(source: Source) -> Source {
     match source {
         Source::Phrase {
@@ -1289,25 +1309,29 @@ impl Database {
             unique.clear();
 
             for pos in pos.iter() {
-                if let Some(by_pos) = d
+                let Some(by_pos) = d
                     .header
                     .by_pos
                     .get(d.data.as_buf(), &pos)
                     .context(Message::Loading)?
-                {
-                    if first {
-                        first = false;
-                        unique.extend(by_pos.iter());
-                    } else {
-                        let new_set = by_pos.iter().collect::<HashSet<_>>();
-                        unique.retain(|n| new_set.contains(n));
-                    }
+                else {
+                    unique.clear();
+                    break;
+                };
+
+                let by_pos = d.data.as_buf().load(*by_pos).context(Message::Loading)?;
+
+                if first {
+                    first = false;
+                    unique.extend(by_pos.iter().copied());
+                } else {
+                    let by_pos = by_pos.iter().collect::<HashSet<_>>();
+                    unique.retain(|pos| by_pos.contains(pos));
                 }
             }
 
-            for &by_pos in unique.iter() {
-                tracing::trace!(?by_pos);
-                let pos = d.data.as_buf().load(by_pos).context(Message::Loading)?;
+            for pos in &unique {
+                tracing::trace!(?pos);
                 output.push(self.convert_id(index, stored::Id::phrase(pos.offset, pos.reading))?);
             }
         }
@@ -1343,6 +1367,10 @@ impl Database {
     pub fn lookup(&self, query: &str) -> Result<Vec<Id>> {
         let mut output = Vec::new();
 
+        if query.is_empty() {
+            return Ok(output);
+        }
+
         if query.chars().all(|c| matches!(c, '*' | '＊')) {
             for (index, d) in self.indexes.iter().enumerate() {
                 for result in d.header.phrases.iter() {
@@ -1363,7 +1391,7 @@ impl Database {
             }
         })?;
 
-        for spelling in romaji_spellings(query) {
+        for spelling in other_spellings(query) {
             self.lookup_spelling(&spelling, |mut id| {
                 id.source = romanized_source(id.source);
 
@@ -1413,7 +1441,10 @@ impl Database {
             return Ok(());
         };
 
-        let parts = suffix
+        // The tail is empty if the query ends with a wildcard.
+        let (middle, tail) = suffix.rsplit_once(['*', '＊']).unwrap_or(("", suffix));
+
+        let middle = middle
             .split(['*', '＊'])
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>();
@@ -1426,18 +1457,16 @@ impl Database {
                     continue;
                 };
 
-                if let [head @ .., tail] = &parts[..] {
-                    for &part in head {
-                        let Some(next) = memchr::memmem::find(rest, part.as_bytes()) else {
-                            continue 'outer;
-                        };
+                for part in &middle {
+                    let Some(next) = memchr::memmem::find(rest, part.as_bytes()) else {
+                        continue 'outer;
+                    };
 
-                        rest = rest.get(next + part.len()..).unwrap_or_default();
-                    }
+                    rest = rest.get(next + part.len()..).unwrap_or_default();
+                }
 
-                    if !rest.ends_with(tail.as_bytes()) {
-                        continue;
-                    }
+                if !rest.ends_with(tail.as_bytes()) {
+                    continue;
                 }
 
                 f(self.convert_id(n, *id)?);
@@ -1746,7 +1775,7 @@ impl Database {
         while !it.as_str().is_empty() {
             let prefix = it.as_str();
 
-            let spellings = romaji_spellings(prefix);
+            let spellings = other_spellings(prefix);
 
             for spelling in iter::once(prefix).chain(spellings.iter().map(String::as_str)) {
                 for (index, d) in self.indexes.iter().enumerate() {

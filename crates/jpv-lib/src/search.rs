@@ -82,7 +82,13 @@ impl<'a> SearchParser<'a> {
                     }
 
                     self.step();
-                    query.entities.push(self.ident());
+
+                    // A tag which is still being typed has no name yet.
+                    let entity = self.ident();
+
+                    if !entity.is_empty() {
+                        query.entities.push(entity);
+                    }
                 }
                 ',' | '、' | '.' | '。' => {
                     if let Some(start) = start.take() {
@@ -142,4 +148,15 @@ fn test_parse_nul() {
     assert_eq!(query.entities, ["v5s"]);
     assert_eq!(query.phrases, ["\0"]);
     assert_eq!(query.phrase_ranges, vec![4..5]);
+}
+
+#[test]
+fn test_parse_unfinished_entity() {
+    let query = parse("たべる #");
+    assert_eq!(query.phrases, ["たべる"]);
+    assert!(query.entities.is_empty());
+
+    let query = parse("# たべる #v1");
+    assert_eq!(query.phrases, ["たべる"]);
+    assert_eq!(query.entities, ["v1"]);
 }
