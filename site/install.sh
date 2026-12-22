@@ -80,9 +80,10 @@ pick_asset() {
         head -n 1
 }
 
-# Prints the archive URL for <platform> in the release at <url>, or nothing.
+# Prints the archive URL for <platform> in the release at <url>, or nothing if
+# the release has none. Fails if the release cannot be read.
 find_asset() {
-    release=$(fetch "$2") || return 0
+    release=$(fetch "$2") || die "could not look up the release at $2"
     printf '%s\n' "$release" | pick_asset "$1" || true
 }
 
@@ -108,16 +109,23 @@ else
     [ -n "$url" ] || die "no prebuilt jpv for $platform; see https://github.com/$repo/releases"
 fi
 
+tmp=
+staged=
+trap 'rm -rf "$tmp" "$staged"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
 
 say "downloading $url"
 fetch "$url" "$tmp/jpv.tar.gz" || die "download failed"
 tar -xzf "$tmp/jpv.tar.gz" -C "$tmp" jpv || die "archive has no jpv binary"
 
 mkdir -p "$dir"
-mv "$tmp/jpv" "$dir/jpv"
-chmod +x "$dir/jpv"
+# Staged next to the target so that the final rename is atomic.
+staged=$(mktemp "$dir/.jpv.XXXXXX")
+cp "$tmp/jpv" "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$dir/jpv"
 say "installed $dir/jpv"
 
 case ":$PATH:" in

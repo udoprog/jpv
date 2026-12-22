@@ -6,4 +6,13 @@ trug build --release
 cargo build --release --features gnome,bundle,wayland -p jpv
 rm -f target/generate-rpm/jpv-*.rpm
 cargo generate-rpm -p crates/jpv
-sudo dnf reinstall --assumeyes target/generate-rpm/jpv-*.rpm
+
+# `dnf reinstall` refuses a version which is not installed, and `dnf install`
+# does nothing for one that is.
+if rpm -q "$(rpm -qp target/generate-rpm/jpv-*.rpm)" >/dev/null; then
+    action=reinstall
+else
+    action=install
+fi
+
+sudo dnf "$action" --assumeyes target/generate-rpm/jpv-*.rpm
