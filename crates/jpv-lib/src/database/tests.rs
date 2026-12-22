@@ -8,6 +8,7 @@ use anyhow::Result;
 use crate::config::Config;
 use crate::data::open_from_args;
 use crate::dirs::Dirs;
+use crate::entities::NameType;
 use crate::inflection::{Inflection, Reading};
 use crate::reporter::EmptyReporter;
 use crate::token::Token;
@@ -902,5 +903,95 @@ fn damaged_installed_indexes_are_skipped() -> Result<()> {
 
     // An index which was asked for has to open.
     assert!(open_from_args(&[dirs.index_path("missing")], &dirs).is_err());
+    Ok(())
+}
+
+#[test]
+fn xml_references_are_decoded() -> Result<()> {
+    const JMDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMdict>
+<entry>
+<ent_seq>1</ent_seq>
+<r_ele><reb>エスエム</reb></r_ele>
+<sense>
+<pos>&n;</pos>
+<gloss>S&amp;M</gloss>
+<gloss>&lt;whip&gt; &#38; chain</gloss>
+<example>
+<ex_srce exsrc_type="tat">1</ex_srce>
+<ex_text>エスエム</ex_text>
+<ex_sent xml:lang="eng">The sign &quot;&amp;&quot;.</ex_sent>
+</example>
+</sense>
+</entry>
+</JMdict>
+"#;
+
+    let (_temp, db) = open_jmdict_with(JMDICT, None)?;
+    let result = db.search("S&M #n")?;
+    let [(_, entry)] = &result.phrases[..] else {
+        panic!("expected one phrase, got {}", result.phrases.len());
+    };
+    let sense = &entry.senses[0];
+    assert!(sense.pos.contains(PartOfSpeech::Noun));
+    let glosses = sense.gloss.iter().map(|g| g.text).collect::<Vec<_>>();
+    assert_eq!(glosses, ["S&M", "<whip> & chain"]);
+    assert_eq!(sense.examples[0].sentences[0].text, "The sign \"&\".");
+
+    let kanjidic2 = KANJIDIC2.replace("Asia", "man &amp; wife");
+    let (_temp, db) = open(Input::Kanjidic2(&kanjidic2))?;
+    let c = db.literal_to_kanji("亜")?.expect("missing character");
+    assert_eq!(c.meanings[0].text, "man & wife");
+    Ok(())
+}
+
+/// Everything the DTD allows, and things it may come to allow.
+#[test]
+fn jmnedict_skips_what_is_not_stored() -> Result<()> {
+    const JMNEDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMnedict>
+<entry>
+<ent_seq>1</ent_seq>
+<k_ele><keb>花</keb><ke_inf>&iK;</ke_inf><ke_pri>spec1</ke_pri></k_ele>
+<k_ele><keb>華</keb></k_ele>
+<r_ele>
+<reb>はな</reb>
+<re_restr>花</re_restr><re_restr>華</re_restr>
+<re_inf>&ik;</re_inf>
+<re_pri>spec1</re_pri><re_pri>news1</re_pri>
+</r_ele>
+<trans>
+<name_type>&fem;</name_type><name_type>&unheard-of;</name_type>
+<xref>花子</xref>
+<trans_det>Hana &amp; Co</trans_det>
+<trans_det xml:lang="ger">Hana</trans_det>
+<trans_det/>
+</trans>
+<extra kind="new">text<nested>text</nested><empty/></extra>
+</entry>
+<entry>
+<ent_seq>2</ent_seq>
+<r_ele><reb>ハナ</reb></r_ele>
+<trans><name_type>&fem;</name_type><trans_det>Hana</trans_det></trans>
+</entry>
+</JMnedict>
+"#;
+
+    let (_temp, db) = open(Input::Jmnedict(JMNEDICT))?;
+    let result = db.search("花")?;
+    let [(_, entry)] = &result.names[..] else {
+        panic!("expected one name, got {}", result.names.len());
+    };
+
+    assert_eq!(entry.kanji, ["花", "華"]);
+    assert_eq!(entry.reading[0].reading_string, Some("花"));
+    assert_eq!(entry.reading[0].priority, Some("spec1"));
+    assert_eq!(entry.name_types, [NameType::Feminine]);
+    let translations = entry.translations.iter().map(|t| (t.text, t.lang));
+    assert_eq!(
+        translations.collect::<Vec<_>>(),
+        [("Hana & Co", None), ("Hana", Some("ger"))]
+    );
+    assert_eq!(db.search("ハナ")?.names.len(), 2);
     Ok(())
 }

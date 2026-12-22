@@ -73,6 +73,8 @@ pub mod search;
 
 mod musli;
 
+mod xml;
+
 #[doc(hidden)]
 pub mod macro_support {
     pub use fixed_map;

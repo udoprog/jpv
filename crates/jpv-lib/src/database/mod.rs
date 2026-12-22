@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use because::Context;
+use bumpalo::Bump;
 use fixed_map::Set;
 use musli::storage::Encoding;
 use musli::{Decode, Encode};
@@ -361,9 +362,10 @@ impl Input<'_> {
 fn collect_extra_senses<'a>(
     shutdown: &Token,
     input: &'a str,
+    arena: &'a Bump,
 ) -> Result<HashMap<u64, Vec<jmdict::Sense<'a>>>> {
     let mut extra = HashMap::<_, Vec<_>>::new();
-    let mut parser = jmdict::Parser::new(input);
+    let mut parser = jmdict::Parser::new(input, arena);
 
     while let Some(entry) = parser.parse().context(Message::CollectingGlosses)? {
         check_shutdown(shutdown)?;
@@ -406,6 +408,8 @@ pub fn build(
     name: &str,
     input: Input<'_>,
 ) -> Result<OwnedBuf> {
+    // Outlives everything borrowed from the input.
+    let arena = Bump::new();
     let mut buf = OwnedBuf::new();
 
     let header = buf
@@ -442,7 +446,7 @@ pub fn build(
             None,
         );
 
-        extra_senses = collect_extra_senses(shutdown, glosses)?;
+        extra_senses = collect_extra_senses(shutdown, glosses, &arena)?;
         reporter.instrument_end(extra_senses.len());
     }
 
@@ -456,7 +460,7 @@ pub fn build(
 
     match input {
         Input::Jmdict { jmdict, .. } => {
-            let mut jmdict = jmdict::Parser::new(jmdict);
+            let mut jmdict = jmdict::Parser::new(jmdict, &arena);
 
             while let Some(mut entry) = jmdict.parse().context(Message::ParsingJmdict)? {
                 check_shutdown(shutdown)?;
@@ -541,7 +545,7 @@ pub fn build(
             }
         }
         Input::Kanjidic2(input) => {
-            let mut kanjidic2 = kanjidic2::Parser::new(input);
+            let mut kanjidic2 = kanjidic2::Parser::new(input, &arena);
 
             while let Some(c) = kanjidic2.parse().context(Message::ParsingKanjidic2)? {
                 check_shutdown(shutdown)?;
@@ -619,7 +623,7 @@ pub fn build(
             }
         }
         Input::Jmnedict(input) => {
-            let mut jmnedict = jmnedict::Parser::new(input);
+            let mut jmnedict = jmnedict::Parser::new(input, &arena);
 
             while let Some(entry) = jmnedict.next().context(Message::ParsingJmnedict)? {
                 check_shutdown(shutdown)?;

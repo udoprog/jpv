@@ -1,8 +1,10 @@
 use because::Context;
+use bumpalo::Bump;
 use relative_path::RelativePathBuf;
 use xmlparser::{ElementEnd, Token, Tokenizer};
 
 use crate::entities::NameType;
+use crate::xml;
 
 use super::{Entry, Reading, Translation};
 
@@ -16,6 +18,8 @@ enum State<'a> {
     NameType(Option<NameType>),
     Translation(TranslationBuilder<'a>),
     Text(&'static str, Option<&'a str>),
+    /// An element which is not stored.
+    Skip,
 }
 
 #[derive(Debug, Default)]
@@ -86,12 +90,8 @@ enum Kind {
     InvalidSequence,
     #[message("Missing text")]
     MissingText,
-    #[message("Missing name type")]
-    MissingNameType,
     #[message("Unexpected close element: {0}")]
     UnexpectedCloseElement(Box<str>),
-    #[message("Unsupported name type: {0}")]
-    UnsupportedNameType(Box<str>),
     #[message("Unexpected text: {0}")]
     UnexpectedText(Box<str>),
     #[message("Unsupported token: {0}")]
@@ -107,15 +107,17 @@ pub struct Parser<'a> {
     stack: Vec<State<'a>>,
     path: RelativePathBuf,
     tokenizer: Tokenizer<'a>,
+    arena: &'a Bump,
 }
 
 impl<'a> Parser<'a> {
-    /// Parse input.
-    pub fn new(input: &'a str) -> Self {
+    /// Parse `input`, storing decoded text in `arena`.
+    pub fn new(input: &'a str, arena: &'a Bump) -> Self {
         Self {
             stack: vec![],
             path: RelativePathBuf::new(),
             tokenizer: Tokenizer::from(input),
+            arena,
         }
     }
 
@@ -199,8 +201,18 @@ impl<'a> Parser<'a> {
                             self.stack
                                 .push(State::Translation(TranslationBuilder::default()));
                         }
-                        (_, element) => {
+                        ([], element) => {
                             return Err(self.error(Kind::UnsupportedOpenElement(element.into())));
+                        }
+                        ([.., State::Skip], _)
+                        | ([.., State::Kanji(..)], "ke_inf" | "ke_pri")
+                        | ([.., State::Reading(..)], "re_inf")
+                        | ([.., State::Translations(..)], "xref") => {
+                            self.stack.push(State::Skip);
+                        }
+                        (_, element) => {
+                            log::warn!("Skipping unknown element: {}/{element}", self.path);
+                            self.stack.push(State::Skip);
                         }
                     }
 
@@ -292,33 +304,29 @@ impl<'a> Parser<'a> {
                         }
                         ([.., State::Reading(entry)], State::Text("re_pri", value)) => {
                             expect_close!("re_pri");
-                            set_option!(&mut entry.priority, value);
+                            // There can be several, but only one is stored.
+                            entry.priority = entry.priority.or(value);
                         }
                         ([.., State::Reading(entry)], State::Text("re_restr", value)) => {
                             expect_close!("re_restr");
-                            set_option!(&mut entry.reading_string, value);
+                            // There can be several, but only one is stored.
+                            entry.reading_string = entry.reading_string.or(value);
                         }
                         ([.., State::Translations(entry)], State::NameType(value)) => {
                             expect_close!("name_type");
-
-                            let Some(value) = value else {
-                                return Err(self.error(Kind::MissingNameType));
-                            };
-
-                            entry.name_types.push(value);
+                            entry.name_types.extend(value);
                         }
                         ([.., State::Translations(entry)], State::Translation(value)) => {
                             expect_close!("trans_det");
 
-                            let Some(text) = value.text else {
-                                return Err(self.error(Kind::MissingText));
-                            };
-
-                            entry.translations.push(Translation {
-                                text,
-                                lang: value.lang,
-                            });
+                            if let Some(text) = value.text {
+                                entry.translations.push(Translation {
+                                    text,
+                                    lang: value.lang,
+                                });
+                            }
                         }
+                        ([.., _], State::Skip) => {}
                         ([], State::Root) => {
                             expect_close!("JMnedict");
                         }
@@ -331,20 +339,33 @@ impl<'a> Parser<'a> {
 
                     self.path.pop();
                 }
+                Token::Attribute { local, value, .. } => {
+                    match (&mut self.stack[..], local.as_str()) {
+                        ([.., State::Translation(translation)], "lang") => {
+                            translation.lang = Some(xml::decode(self.arena, value.as_str()));
+                        }
+                        ([.., State::Skip], _) => {}
+                        (_, name) => {
+                            log::warn!("Skipping unknown attribute: {}@{name}", self.path);
+                        }
+                    }
+                }
                 Token::Text { text } => {
-                    let text = text.as_str().trim();
+                    let text = xml::decode(self.arena, text.as_str().trim());
 
                     if text.is_empty() {
                         continue;
                     }
 
                     match &mut self.stack[..] {
+                        [.., State::Skip] => {}
                         [.., State::Text(_, value)] => {
                             *value = Some(text);
                         }
                         [.., State::NameType(value)] => {
                             let Some(name_type) = NameType::parse(text) else {
-                                return Err(self.error(Kind::UnsupportedNameType(text.into())));
+                                log::warn!("Skipping unknown name type: {text}");
+                                continue;
                             };
 
                             set_option!(value, Some(name_type));

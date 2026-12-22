@@ -1886,6 +1886,7 @@ dependencies = [
  "anyhow",
  "because",
  "borrowme",
+ "bumpalo",
  "directories",
  "encoding_rs",
  "fixed-map",

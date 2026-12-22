@@ -1,8 +1,11 @@
 use std::mem;
 
 use because::Context;
+use bumpalo::Bump;
 use relative_path::RelativePathBuf;
 use xmlparser::{ElementEnd, Token, Tokenizer};
+
+use crate::xml;
 
 use super::{
     Character, CodePoint, DictionaryReference, Header, Meaning, Misc, QueryCode, Radical, Reading,
@@ -119,15 +122,18 @@ pub struct Parser<'a> {
     closed: bool,
     path: RelativePathBuf,
     tokenizer: Tokenizer<'a>,
+    arena: &'a Bump,
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(input: &'a str) -> Self {
+    /// Parse `input`, storing decoded text in `arena`.
+    pub fn new(input: &'a str, arena: &'a Bump) -> Self {
         Self {
             stack: Vec::new(),
             closed: false,
             path: RelativePathBuf::new(),
             tokenizer: Tokenizer::from(input),
+            arena,
         }
     }
 
@@ -515,7 +521,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
 
-                    return Ok(Output::Text(text.as_str()));
+                    return Ok(Output::Text(xml::decode(self.arena, text.as_str())));
                 }
                 Token::Cdata { text, .. } => {
                     if text.as_str().trim().is_empty() {
@@ -538,7 +544,8 @@ impl<'a> Parser<'a> {
                     return Ok(Output::Close);
                 }
                 Token::Attribute { local, value, .. } => {
-                    return Ok(Output::Attribute(local.as_str(), value.as_str()));
+                    let value = xml::decode(self.arena, value.as_str());
+                    return Ok(Output::Attribute(local.as_str(), value));
                 }
                 _ => {
                     // intentionally ignore unsupported data.
