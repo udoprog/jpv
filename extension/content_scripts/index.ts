@@ -1,11 +1,17 @@
 import { Point, rectContainsAny } from './utils.js';
 import { Position, findText, getBoundingElement } from './text.js';
 import { Pinger } from './pinger.js';
+import { Placement, placePopup } from './placement.js';
 import { Settings, DomainSettings } from '../lib/lib.js';
 import * as lib from '../lib/lib.js';
 import * as compat from '../lib/compat.js';
 
 const S = compat.getStorage();
+
+const XHTML = 'http://www.w3.org/1999/xhtml';
+
+// How long the frame may load before the service is reported as unavailable.
+const LOAD_TIMEOUT = 2000;
 
 interface OldCursor {
     element: HTMLElement;
@@ -21,11 +27,18 @@ interface PongMessage {
     payload: string;
 }
 
+/**
+ * What the frame is up to:
+ * * `loading` until the service has been heard from.
+ * * `open` while the service is available.
+ * * `error` when it isn't, which lasts until it is heard from again.
+ */
+type FrameState = 'loading' | 'open' | 'error';
+
 class Globals {
     domainSettings: DomainSettings;
     settings: Settings;
     window: Window;
-    target: HTMLElement;
     errorWindowEl: HTMLDivElement;
     iframeEl: HTMLIFrameElement;
     isSetUp: boolean;
@@ -35,9 +48,10 @@ class Globals {
     currentText: string | null;
     currentPointOver: number | null;
     oldCursor: OldCursor | null;
-    error: boolean;
+    frameState: FrameState;
+    loadTimeout: number | null;
     windowRect: DOMRect | null;
-    windowPos: Point;
+    placement: Placement;
     pinger: Pinger;
     onMessageHandle: (e: MessageEvent) => void;
     onMouseMoveHandle: (e: MouseEvent) => void;
@@ -45,13 +59,13 @@ class Globals {
     onKeyUpHandle: (e: KeyboardEvent) => void;
     onVisibilityChangeHandle: (e: Event) => void;
 
-    constructor(window: Window, target: HTMLElement) {
+    constructor(window: Window) {
         this.domainSettings = lib.toDomainSettings();
         this.settings = lib.toSettings();
         this.window = window;
-        this.target = target;
-        this.errorWindowEl = window.document.createElement('div');
+        this.errorWindowEl = createErrorWindow(window.document);
         this.iframeEl = window.document.createElement('iframe');
+        this.iframeEl.classList.add('jpv-window');
         this.isSetUp = false;
         this.isVisible = false;
         this.lastElement = null;
@@ -59,9 +73,10 @@ class Globals {
         this.currentText = null;
         this.currentPointOver = null;
         this.oldCursor = null;
-        this.error = true;
+        this.frameState = 'loading';
+        this.loadTimeout = null;
         this.windowRect = null;
-        this.windowPos = { x: 0, y: 0 };
+        this.placement = { x: 0, y: 0, width: 0, height: 0 };
         this.pinger = new Pinger(this.onTimeout.bind(this), this.onSendPing.bind(this));
         this.onMessageHandle = this.onMessage.bind(this);
         this.onMouseMoveHandle = this.onMouseMove.bind(this);
@@ -75,10 +90,53 @@ class Globals {
             console.debug("timeout");
         }
 
-        this.error = true;
+        // The page has dropped the popup.
+        if (!this.iframeEl.isConnected) {
+            this.closeWindow();
+            return;
+        }
+
+        this.frameState = 'error';
+        this.loadFrame();
         this.setWindowState();
-        this.iframeEl.src = '';
+    }
+
+    /**
+     * Load the frame from scratch, adding it to the page if it isn't there.
+     *
+     * The elements are added next to the body rather than in it, so that they
+     * are left alone by pages which replace, empty or make copies of the body.
+     */
+    loadFrame() {
+        let root = this.window.document.documentElement;
+
+        // Adding the frame again is what loads it. Changing its `src` would
+        // also add to the history of the page.
+        this.iframeEl.remove();
         this.iframeEl.src = this.embedUrl();
+        root.append(this.errorWindowEl, this.iframeEl);
+
+        this.clearLoadTimeout();
+
+        if (this.frameState !== 'error') {
+            this.frameState = 'loading';
+            this.loadTimeout = setTimeout(this.onLoadTimeout.bind(this), LOAD_TIMEOUT);
+        }
+
+        this.pinger.restart();
+    }
+
+    onLoadTimeout() {
+        this.loadTimeout = null;
+        this.frameState = 'error';
+        this.setWindowState();
+    }
+
+    clearLoadTimeout() {
+        if (this.loadTimeout !== null) {
+            clearTimeout(this.loadTimeout);
+            this.loadTimeout = null;
+        }
     }
 
     onSendPing(payload: string) {
@@ -98,9 +156,9 @@ class Globals {
         this.currentText = null;
         this.currentPointOver = null;
         this.oldCursor = null;
-        this.error = true;
+        this.frameState = 'loading';
+        this.clearLoadTimeout();
         this.windowRect = null;
-        this.windowPos = { x: 0, y: 0 };
         this.pinger.stop();
         this.setWindowState();
     }
@@ -145,7 +203,7 @@ class Globals {
         let a: HTMLElement = this.iframeEl;
         let o: HTMLElement = this.errorWindowEl;
 
-        if (this.error) {
+        if (this.frameState === 'error') {
             a = this.errorWindowEl;
             o = this.iframeEl;
         }
@@ -159,10 +217,10 @@ class Globals {
         }
 
         if (this.isVisible) {
-            a.style.left = `${this.windowPos.x}px`;
-            a.style.top = `${this.windowPos.y}px`;
-            a.style.width = `${this.settings.width}px`;
-            a.style.height = `${this.settings.height}px`;
+            a.style.left = `${this.placement.x}px`;
+            a.style.top = `${this.placement.y}px`;
+            a.style.width = `${this.placement.width}px`;
+            a.style.height = `${this.placement.height}px`;
         } else {
             a.style.left = '0px';
             a.style.right = '0px';
@@ -177,45 +235,13 @@ class Globals {
     }
 
     /**
-     * Calculate the window position.
-     *
-     * @param rect The rectangle of the element in where we are placing the popup.
-     * @param point The position of the mouse.
-     * @returns 
+     * Place the popup by the given area of the page.
      */
-    windowPosition(rect: DOMRect) {
-        let popupHeight = this.settings.height;
-        let popupWidth = this.settings.width;
-        let margin = this.settings.margin;
-
-        let windowWidth = window.innerWidth;
-        let windowHeight = window.innerHeight;
-
-        // Place the window to the right of the element being examined.
-        if (rect.x + rect.width + popupWidth + margin * 2 < windowWidth) {
-            return {
-                x: rect.x + rect.width + margin,
-                y: Math.max(Math.min(rect.y, windowHeight - popupHeight - margin), 0),
-            };
-        }
-
-        // Place the window aligned with the element, but shift to the left if it
-        // doesn't fit.
-        let x = Math.max(Math.min(rect.x, windowWidth - popupWidth - margin), 0);
-
-        // Test if the window fits below the element.
-        if (rect.y + rect.height + popupHeight + margin * 2 < windowHeight) {
-            return {
-                x,
-                y: rect.y + rect.height + margin,
-            };
-        }
-
-        // Force it to be above the element.
-        return {
-            x,
-            y: rect.y - popupHeight - margin,
-        };
+    updatePlacement(rect: DOMRect) {
+        this.placement = placePopup(rect, this.settings, this.settings.margin, {
+            width: this.window.innerWidth,
+            height: this.window.innerHeight,
+        });
     }
 
     /**
@@ -223,6 +249,10 @@ class Globals {
      */
     openWindow() {
         if (this.lastPoint === null || this.lastElement === null) {
+            return;
+        }
+
+        if (this.errorWindowEl.contains(this.lastElement)) {
             return;
         }
 
@@ -268,8 +298,16 @@ class Globals {
             }
         }
 
-        if (!this.isVisible) {
-            this.isVisible = true;
+        let opened = !this.isVisible;
+        this.isVisible = true;
+
+        if (!this.iframeEl.isConnected) {
+            this.frameState = 'loading';
+            this.loadFrame();
+        } else if (opened && this.frameState === 'error') {
+            this.loadFrame();
+        } else if (opened) {
+            this.pinger.restart();
         }
 
         if (this.currentText != text || this.currentPointOver != pointOver) {
@@ -279,10 +317,10 @@ class Globals {
         }
 
         this.windowRect = rect;
-        this.windowPos = this.windowPosition(rect);
+        this.updatePlacement(rect);
 
         if (this.settings.debug) {
-            console.debug(this.windowPos);
+            console.debug(this.placement);
         }
 
         this.setWindowState();
@@ -308,7 +346,8 @@ class Globals {
     /**
      * Close the current window.
      *
-     * @returns {boolean} True if the window was closed, false otherwise.
+     * @returns {boolean} True if a window the user could see was closed, false
+     * otherwise.
      */
     closeWindow(): boolean {
         if (!this.isVisible) {
@@ -316,10 +355,11 @@ class Globals {
         }
 
         this.isVisible = false;
+        this.pinger.stop();
         this.setWindowState();
         this.currentText = null;
         this.clearCursor();
-        return true;
+        return this.iframeEl.isConnected;
     }
 
     onClick(e: MouseEvent) {
@@ -356,17 +396,24 @@ class Globals {
         }
 
         if (data.type === 'open') {
-            this.pinger.restart();
-            this.error = false;
+            this.onServiceState('open');
             this.postAnalyze();
             this.setWindowState();
         } else if (data.type === 'closed') {
-            this.pinger.restart();
-            this.error = true;
+            this.onServiceState('error');
             this.setWindowState();
         } else if (data.type === 'pong') {
             let data = e.data as PongMessage;
             this.pinger.receivePong(data.payload);
+        }
+    }
+
+    onServiceState(state: FrameState) {
+        this.clearLoadTimeout();
+        this.frameState = state;
+
+        if (this.isVisible) {
+            this.pinger.restart();
         }
     }
 
@@ -400,11 +447,13 @@ class Globals {
         this.settings = settings;
 
         if (this.settings.port !== old.port) {
-            this.iframeEl.src = this.embedUrl();
+            // Loaded from the new port once it is next needed.
+            this.closeWindow();
+            this.iframeEl.remove();
         }
 
         if (this.windowRect !== null) {
-            this.windowPos = this.windowPosition(this.windowRect);
+            this.updatePlacement(this.windowRect);
             this.setWindowState();
         }
     }
@@ -418,6 +467,11 @@ class Globals {
             return;
         }
 
+        // Documents such as SVG images and XML can't show the popup.
+        if (this.window.document.documentElement?.namespaceURI !== XHTML) {
+            return;
+        }
+
         this.isSetUp = true;
 
         if (this.settings.debug) {
@@ -426,24 +480,9 @@ class Globals {
 
         this.window.addEventListener('message', this.onMessageHandle);
 
-        // set the position to the
-        this.errorWindowEl.classList.add('jpv-window');
-        this.errorWindowEl.innerHTML = '\
-            <div id="jpv-error">\
-                <div class="jpv-title">The jpv service is not available</div>\
-                <div class="jpv-content">Make sure it\'s running on your computer.</div>\
-            </div>';
-
-        this.iframeEl.classList.add('jpv-window');
-        this.iframeEl.src = this.embedUrl();
-
-        this.target.appendChild(this.errorWindowEl);
-        this.target.appendChild(this.iframeEl);
-
         this.window.document.documentElement.addEventListener('click', this.onClickHandle);
         this.window.document.documentElement.addEventListener('mousemove', this.onMouseMoveHandle);
         this.window.document.documentElement.addEventListener('keyup', this.onKeyUpHandle);
-        this.pinger.start();
     }
 
     async tearDown() {
@@ -457,13 +496,10 @@ class Globals {
             console.debug('tearing down');
         }
 
-        this.target.removeChild(this.errorWindowEl);
-        this.target.removeChild(this.iframeEl);
+        this.errorWindowEl.remove();
+        this.iframeEl.remove();
 
-        this.errorWindowEl = this.window.document.createElement('div');
-        this.iframeEl = this.window.document.createElement('iframe');
-
-        window.removeEventListener('message', this.onMessageHandle);
+        this.window.removeEventListener('message', this.onMessageHandle);
         this.window.document.documentElement.removeEventListener('click', this.onClickHandle);
         this.window.document.documentElement.removeEventListener('mousemove', this.onMouseMoveHandle);
         this.window.document.documentElement.removeEventListener('keyup', this.onKeyUpHandle);
@@ -500,7 +536,7 @@ class Globals {
 /**
  * Global variables.
  */
-const G = new Globals(window, document.body);
+const G = new Globals(window);
 
 // Start the content script.
 G.start();
@@ -535,6 +571,31 @@ S.onStorageChanged.addListener(async (changes) => {
         G.initialize();
     }
 });
+
+/**
+ * Build the message shown when the service can't be reached.
+ *
+ * A frame blocked by the site or the browser looks no different from a service
+ * which isn't running, so it covers both.
+ */
+function createErrorWindow(document: Document): HTMLDivElement {
+    let title = document.createElement('div');
+    title.className = 'jpv-title';
+    title.textContent = 'The jpv service can\'t be reached';
+
+    let content = document.createElement('div');
+    content.className = 'jpv-content';
+    content.textContent = 'Make sure it\'s running on your computer. If it is, this site or your browser might be blocking it.';
+
+    let error = document.createElement('div');
+    error.id = 'jpv-error';
+    error.append(title, content);
+
+    let element = document.createElement('div');
+    element.className = 'jpv-window';
+    element.append(error);
+    return element;
+}
 
 interface UpdateMessage {
     type: "update",

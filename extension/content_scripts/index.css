@@ -2,6 +2,7 @@
     color: #1d1d1d;
     background-color: #f6f6f6;
     position: fixed;
+    box-sizing: border-box;
     visibility: hidden;
     width: 0;
     height: 0;
