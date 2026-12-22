@@ -496,3 +496,125 @@ fn retain_lang_falls_back_to_english() -> Result<()> {
     assert_eq!(glosses(eat, "ger"), [vec!["to eat"]]);
     Ok(())
 }
+
+const JMDICT_ROMAJI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMdict>
+<entry>
+<ent_seq>1522150</ent_seq>
+<k_ele><keb>本</keb></k_ele>
+<r_ele><reb>ほん</reb></r_ele>
+<sense><pos>&n;</pos><gloss>book</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1554270</ent_seq>
+<k_ele><keb>料理</keb></k_ele>
+<r_ele><reb>りょうり</reb></r_ele>
+<sense><pos>&n;</pos><gloss>cooking</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1429150</ent_seq>
+<k_ele><keb>調子</keb></k_ele>
+<r_ele><reb>ちょうし</reb></r_ele>
+<sense><pos>&n;</pos><gloss>tune</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1254640</ent_seq>
+<k_ele><keb>結婚</keb></k_ele>
+<r_ele><reb>けっこん</reb></r_ele>
+<sense><pos>&n;</pos><gloss>marriage</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1000930</ent_seq>
+<r_ele><reb>いらっしゃる</reb></r_ele>
+<sense><pos>&v5aru;</pos><gloss>to come</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1485010</ent_seq>
+<k_ele><keb>尻尾</keb></k_ele>
+<r_ele><reb>しっぽ</reb></r_ele>
+<sense><pos>&n;</pos><gloss>tail</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1299330</ent_seq>
+<k_ele><keb>雑誌</keb></k_ele>
+<r_ele><reb>ざっし</reb></r_ele>
+<sense><pos>&n;</pos><gloss>magazine</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1289400</ent_seq>
+<r_ele><reb>こんにちは</reb></r_ele>
+<sense><pos>&int;</pos><gloss>hello</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1206900</ent_seq>
+<k_ele><keb>学校</keb></k_ele>
+<r_ele><reb>がっこう</reb></r_ele>
+<sense><pos>&n;</pos><gloss>school</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1447690</ent_seq>
+<k_ele><keb>東京</keb></k_ele>
+<r_ele><reb>とうきょう</reb></r_ele>
+<sense><pos>&n;</pos><gloss>Tokyo</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1137520</ent_seq>
+<r_ele><reb>ラーメン</reb></r_ele>
+<sense><pos>&n;</pos><gloss>ramen</gloss></sense>
+</entry>
+<entry>
+<ent_seq>1129240</ent_seq>
+<r_ele><reb>マッチ</reb></r_ele>
+<sense><pos>&n;</pos><gloss>match</gloss></sense>
+</entry>
+</JMdict>
+"#;
+
+#[test]
+fn search_romaji() -> Result<()> {
+    let (_temp, db) = open_jmdict_with(JMDICT_ROMAJI, None)?;
+
+    let romanized = Source::Phrase {
+        index: PhraseIndex::Romanized,
+    };
+
+    for (reading, queries) in [
+        ("ほん", &["hon", "Hon", "hon'", "honn"][..]),
+        (
+            "りょうり",
+            &["ryouri", "ryôri", "ryōri", "ryour*", "ryôr*", "*ôri"],
+        ),
+        (
+            "ちょうし",
+            &["choushi", "tyousi", "tyôshi", "tyou*", "tyô*"],
+        ),
+        ("けっこん", &["kekkon", "kekkon'", "kekko*", "ke*kon'"]),
+        ("いらっしゃる", &["irassharu", "irassyaru", "iraxtusharu"]),
+        ("しっぽ", &["shippo", "sippo"]),
+        ("ざっし", &["zasshi", "zassi"]),
+        ("こんにちは", &["konnichiha", "konnnichiha", "kon'nichiha"]),
+        ("がっこう", &["gakkou", "gakkô"]),
+        ("とうきょう", &["toukyou", "tōkyō"]),
+        ("ラーメン", &["ra-men", "ra-men'", "ra-menn"]),
+        ("マッチ", &["matchi", "macchi", "matti"]),
+    ] {
+        for query in queries {
+            let result = db.search(query)?;
+            assert_eq!(result.phrases.len(), 1, "query: {query}");
+            let (key, entry) = &result.phrases[0];
+            assert_eq!(entry.reading_elements[0].text, reading, "query: {query}");
+            assert_eq!(
+                key.sources.iter().collect::<Vec<_>>(),
+                [&romanized],
+                "query: {query}"
+            );
+        }
+    }
+
+    let ids = db.lookup("kekkon")?;
+    assert_eq!(ids.len(), 1, "the same match is only reported once");
+
+    let analyzed = db.analyze("ryôriwo", 0)?;
+    assert!(analyzed.iter().any(|&(_, text)| text == "ryôri"));
+    Ok(())
+}

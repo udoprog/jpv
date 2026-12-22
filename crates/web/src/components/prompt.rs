@@ -252,9 +252,15 @@ impl Component for Prompt {
                 self.query.mode = mode;
 
                 let new_query = match self.query.mode {
-                    Mode::Unfiltered => process_query(&self.query.text, romaji::Segment::romanize),
-                    Mode::Hiragana => process_query(&self.query.text, romaji::Segment::hiragana),
-                    Mode::Katakana => process_query(&self.query.text, romaji::Segment::katakana),
+                    Mode::Unfiltered => {
+                        process_query(&self.query.text, Input::Complete, romaji::Segment::romanize)
+                    }
+                    Mode::Hiragana => {
+                        process_query(&self.query.text, Input::Complete, romaji::Segment::hiragana)
+                    }
+                    Mode::Katakana => {
+                        process_query(&self.query.text, Input::Complete, romaji::Segment::katakana)
+                    }
                 };
 
                 let history = if new_query != self.query.text {
@@ -282,8 +288,12 @@ impl Component for Prompt {
 
                 let input = match self.query.mode {
                     Mode::Unfiltered => input,
-                    Mode::Hiragana => process_query(&input, romaji::Segment::hiragana),
-                    Mode::Katakana => process_query(&input, romaji::Segment::katakana),
+                    Mode::Hiragana => {
+                        process_query(&input, Input::Typing, romaji::Segment::hiragana)
+                    }
+                    Mode::Katakana => {
+                        process_query(&input, Input::Typing, romaji::Segment::katakana)
+                    }
                 };
 
                 if self.query.text != input {
@@ -298,8 +308,12 @@ impl Component for Prompt {
             Msg::ForceChange(input, translation) => {
                 let input = match self.query.mode {
                     Mode::Unfiltered => input,
-                    Mode::Hiragana => process_query(&input, romaji::Segment::hiragana),
-                    Mode::Katakana => process_query(&input, romaji::Segment::katakana),
+                    Mode::Hiragana => {
+                        process_query(&input, Input::Complete, romaji::Segment::hiragana)
+                    }
+                    Mode::Katakana => {
+                        process_query(&input, Input::Complete, romaji::Segment::katakana)
+                    }
                 };
 
                 self.query.set(input, translation);
@@ -954,7 +968,15 @@ const TAB_NAMES: &str = "names";
 const TAB_KANJI: &str = "kanji";
 const TAB_OTHER: &str = "other";
 
-fn process_query<'a, F>(input: &'a str, segment: F) -> String
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// More might be typed, so a trailing `n` isn't converted yet.
+    Typing,
+    /// The whole text is known.
+    Complete,
+}
+
+fn process_query<'a, F>(input: &'a str, kind: Input, segment: F) -> String
 where
     F: Copy + FnOnce(&romaji::Segment<'a>) -> &'a str,
 {
@@ -971,7 +993,14 @@ where
 
         current = range.end;
 
-        for s in romaji::analyze(&input[range]) {
+        let is_last = range.end >= input.len();
+        let mut segments = romaji::analyze(input.get(range).unwrap_or_default());
+
+        if kind == Input::Complete || !is_last {
+            segments = segments.complete();
+        }
+
+        for s in segments {
             out.push_str(segment(&s));
         }
     }

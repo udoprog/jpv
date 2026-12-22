@@ -9,6 +9,7 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{hash_map, BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::iter;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -986,22 +987,88 @@ fn other_readings(
     output.push((Cow::Owned(other), b));
 }
 
-fn normalize_to_hiragana(input: &str) -> String {
-    let lowered;
-    let input = if input.bytes().any(|b| b.is_ascii_uppercase()) {
-        lowered = input.to_ascii_lowercase();
-        lowered.as_str()
-    } else {
-        input
-    };
-
+/// Convert a complete query into kana, using `f` to pick the script.
+fn normalize_to_kana(input: &str, f: for<'a> fn(&'a Segment<'_>) -> &'a str) -> String {
+    let input = expand_long_vowels(input).to_ascii_lowercase();
     let mut output = String::with_capacity(input.len());
 
-    for part in romaji::analyze(input) {
-        output.push_str(part.hiragana());
+    for part in romaji::analyze(&input).complete() {
+        output.push_str(match f(&part) {
+            "-" | "^" if output.chars().next_back().is_some_and(is_kana) => "ー",
+            string => string,
+        });
     }
 
     output
+}
+
+fn is_kana(c: char) -> bool {
+    kana::is_hiragana(c) || kana::is_katakana(c)
+}
+
+/// Write out long vowels marked with an accent, as in `ryôri`.
+fn expand_long_vowels(input: &str) -> Cow<'_, str> {
+    if !input.contains(['ô', 'ō', 'û', 'ū']) {
+        return Cow::Borrowed(input);
+    }
+
+    Cow::Owned(input.replace(['ô', 'ō'], "ou").replace(['û', 'ū'], "uu"))
+}
+
+/// Other spellings to look up for a query containing romaji.
+fn romaji_spellings(query: &str) -> Vec<String> {
+    let mut output = Vec::new();
+
+    let expanded = expand_long_vowels(query);
+
+    if !expanded.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return output;
+    }
+
+    // Every reading is indexed in katakana, including those written in
+    // hiragana.
+    let katakana = normalize_to_kana(query, |s| s.katakana());
+
+    if let Cow::Owned(expanded) = expanded {
+        output.push(expanded);
+    }
+
+    if !katakana.bytes().any(|b| b.is_ascii_alphabetic()) {
+        output.push(katakana);
+    }
+
+    output
+}
+
+/// The source to report for something found through [`romaji_spellings`].
+fn romanized_source(source: Source) -> Source {
+    match source {
+        Source::Phrase {
+            index: PhraseIndex::Hiragana | PhraseIndex::Katakana,
+        } => Source::Phrase {
+            index: PhraseIndex::Romanized,
+        },
+        Source::Name {
+            index: NameIndex::Hiragana | NameIndex::Katakana,
+        } => Source::Name {
+            index: NameIndex::Romanized,
+        },
+        Source::Kanji { index } => Source::Kanji {
+            index: match index {
+                KanjiIndex::KunyomiHiragana | KanjiIndex::KunyomiKatakana => {
+                    KanjiIndex::KunyomiRomanize
+                }
+                KanjiIndex::KunyomiFullHiragana | KanjiIndex::KunyomiFullKatakana => {
+                    KanjiIndex::KunyomiFullRomanized
+                }
+                KanjiIndex::OnyomiHiragana | KanjiIndex::OnyomiKatakana => {
+                    KanjiIndex::OnyomiRomanized
+                }
+                index => index,
+            },
+        },
+        source => source,
+    }
 }
 
 /// A loaded index.
@@ -1288,20 +1355,25 @@ impl Database {
             return Ok(output);
         }
 
-        let Some((prefix, suffix)) = query.split_once(['*', '＊']) else {
-            for (n, d) in self.indexes.iter().enumerate() {
-                if let Some(lookup) = d
-                    .header
-                    .lookup
-                    .get(d.data.as_buf(), query)
-                    .context(Message::Loading)?
-                {
-                    for id in lookup {
-                        output.push(self.convert_id(n, *id)?);
-                    }
-                }
-            }
+        let mut seen = HashSet::new();
 
+        self.lookup_spelling(query, |id| {
+            if seen.insert(id) {
+                output.push(id);
+            }
+        })?;
+
+        for spelling in romaji_spellings(query) {
+            self.lookup_spelling(&spelling, |mut id| {
+                id.source = romanized_source(id.source);
+
+                if seen.insert(id) {
+                    output.push(id);
+                }
+            })?;
+        }
+
+        if !query.contains(['*', '＊']) {
             self.visit_inflections(query, |index, offset, _entry, reading, inflection| {
                 output.push(Id {
                     index: index as u32,
@@ -1314,8 +1386,31 @@ impl Database {
                     },
                 });
             })?;
+        }
 
-            return Ok(output);
+        Ok(output)
+    }
+
+    /// Look up exactly what is given, apart from expanding wildcards.
+    fn lookup_spelling<F>(&self, query: &str, mut f: F) -> Result<()>
+    where
+        F: FnMut(Id),
+    {
+        let Some((prefix, suffix)) = query.split_once(['*', '＊']) else {
+            for (n, d) in self.indexes.iter().enumerate() {
+                if let Some(lookup) = d
+                    .header
+                    .lookup
+                    .get(d.data.as_buf(), query)
+                    .context(Message::Loading)?
+                {
+                    for id in lookup {
+                        f(self.convert_id(n, *id)?);
+                    }
+                }
+            }
+
+            return Ok(());
         };
 
         let parts = suffix
@@ -1337,7 +1432,7 @@ impl Database {
                             continue 'outer;
                         };
 
-                        rest = &rest[next + part.len()..];
+                        rest = rest.get(next + part.len()..).unwrap_or_default();
                     }
 
                     if !rest.ends_with(tail.as_bytes()) {
@@ -1345,11 +1440,11 @@ impl Database {
                     }
                 }
 
-                output.push(self.convert_id(n, *id)?);
+                f(self.convert_id(n, *id)?);
             }
         }
 
-        Ok(output)
+        Ok(())
     }
 
     #[tracing::instrument(skip_all)]
@@ -1378,7 +1473,7 @@ impl Database {
             return Ok(());
         }
 
-        let normalized = normalize_to_hiragana(query);
+        let normalized = normalize_to_kana(query, |s| s.hiragana());
 
         if normalized.is_empty() || normalized.chars().any(|c| c.is_ascii_alphabetic()) {
             return Ok(());
@@ -1651,31 +1746,35 @@ impl Database {
         while !it.as_str().is_empty() {
             let prefix = it.as_str();
 
-            for (index, d) in self.indexes.iter().enumerate() {
-                let Some(values) = d
-                    .header
-                    .lookup
-                    .get(d.data.as_buf(), prefix)
-                    .context(Message::Loading)?
-                else {
-                    continue;
-                };
+            let spellings = romaji_spellings(prefix);
 
-                for stored_id in values {
-                    let id = self.convert_id(index, *stored_id)?;
-
-                    let key = match d.entry_at(id)? {
-                        Entry::Phrase(e) => e.weight(prefix, id.source.is_inflection()),
-                        Entry::Name(e) => e.weight(prefix).boost(0.5),
-                        Entry::Kanji(e) => e.weight(prefix).boost(0.5),
+            for spelling in iter::once(prefix).chain(spellings.iter().map(String::as_str)) {
+                for (index, d) in self.indexes.iter().enumerate() {
+                    let Some(values) = d
+                        .header
+                        .lookup
+                        .get(d.data.as_buf(), spelling)
+                        .context(Message::Loading)?
+                    else {
+                        continue;
                     };
 
-                    match results.entry(prefix) {
-                        hash_map::Entry::Occupied(mut e) => {
-                            e.insert((*e.get()).max(key));
-                        }
-                        hash_map::Entry::Vacant(e) => {
-                            e.insert(key);
+                    for stored_id in values {
+                        let id = self.convert_id(index, *stored_id)?;
+
+                        let key = match d.entry_at(id)? {
+                            Entry::Phrase(e) => e.weight(prefix, id.source.is_inflection()),
+                            Entry::Name(e) => e.weight(prefix).boost(0.5),
+                            Entry::Kanji(e) => e.weight(prefix).boost(0.5),
+                        };
+
+                        match results.entry(prefix) {
+                            hash_map::Entry::Occupied(mut e) => {
+                                e.insert((*e.get()).max(key));
+                            }
+                            hash_map::Entry::Vacant(e) => {
+                                e.insert(key);
+                            }
                         }
                     }
                 }

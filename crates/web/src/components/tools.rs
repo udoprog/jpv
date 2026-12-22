@@ -108,15 +108,12 @@ where
 }
 
 pub(super) fn romaji(furigana: lib::Furigana<'_>) -> String {
-    let mut romaji = String::new();
+    // Joined first, since ん and っ depend on what follows them.
+    let reading = furigana.reading().into_iter().collect::<String>();
 
-    for string in furigana.reading() {
-        for segment in lib::romaji::analyze(string) {
-            romaji.push_str(segment.romanize());
-        }
-    }
-
-    romaji
+    lib::romaji::analyze(&reading)
+        .map(|segment| segment.romanize())
+        .collect()
 }
 
 pub(super) fn ruby(furigana: lib::Furigana<'_>) -> Html {
