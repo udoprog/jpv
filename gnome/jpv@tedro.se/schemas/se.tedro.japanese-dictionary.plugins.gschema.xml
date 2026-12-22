@@ -2,7 +2,7 @@
 <schemalist>
   <schema gettext-domain="jpv@tedro.se" id="se.tedro.japanese-dictionary.plugins" path="/se/tedro/japanese-dictionary/plugins/">
     <key name="capture-clipboard-enabled" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>If clipboard capture is enabled</summary>
       <description>Once clipboard capture is enabled, all clipboard events will be sent to the dictionary service.</description>
     </key>

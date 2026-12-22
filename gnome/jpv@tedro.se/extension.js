@@ -22,6 +22,9 @@ const ATOMS = [
     'image/jpg',
 ];
 
+// Offered by password managers along with a password.
+const PASSWORD_HINT = 'x-kde-passwordManagerHint';
+
 const JapaneseDictionaryInterface = `
 <!DOCTYPE node PUBLIC
     "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
@@ -75,6 +78,7 @@ class ClipboardToggle extends PopupMenu.PopupSwitchMenuItem {
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     #sendInProgress = false;
+    #sendAgain = false;
 
     _init(extension) {
         super._init(0.0, _('Japanese Dictionary by John-John Tedro'));
@@ -149,6 +153,9 @@ class Indicator extends PanelMenu.Button {
     }
 
     async _sendClipboardData() {
+        // Whatever was copied during a send is sent once that finishes.
+        this.#sendAgain = true;
+
         if (this.#sendInProgress) {
             return;
         }
@@ -156,9 +163,21 @@ class Indicator extends PanelMenu.Button {
         this.#sendInProgress = true;
 
         try {
+            // The selection is unset once capture is turned off.
+            while (this.#sendAgain && this._selection) {
+                this.#sendAgain = false;
+                await this.#sendOnce();
+            }
+        } finally {
+            this.#sendInProgress = false;
+        }
+    }
+
+    async #sendOnce() {
+        try {
             const result = await this.#getClipboardContent();
 
-            if (result) {
+            if (result && this._selection) {
                 await new Promise((resolve, reject) => this.extension.proxy.SendClipboardDataRemote(result.mimeType, result.data, (_response, error) => {
                     if (error) {
                         reject(error);
@@ -170,13 +189,17 @@ class Indicator extends PanelMenu.Button {
         } catch (e) {
             console.error('Failed to send clipboard data');
             console.error(e);
-        } finally {
-            this.#sendInProgress = false;
         }
     }
 
     async #getClipboardContent() {
         for (let atom of ATOMS) {
+            // Checked for every read, since capture can be turned off and the
+            // clipboard can change between them.
+            if (!this._selection || this.extension.clipboard.get_mimetypes(CLIPBOARD_TYPE).includes(PASSWORD_HINT)) {
+                return null;
+            }
+
             let result = await new Promise(resolve => this.extension.clipboard.get_content(CLIPBOARD_TYPE, atom, (_cb, bytes) => {
                 if (bytes === null || bytes.get_size() === 0) {
                     resolve();
@@ -199,7 +222,16 @@ export default class JapaneseDictionaryExtension extends Extension {
     enable() {
         this.settings = this.getSettings();
         this.clipboard = St.Clipboard.get_default();
-        this.proxy = new JapaneseDictionaryProxy(Gio.DBus.session, 'se.tedro.JapaneseDictionary', '/se/tedro/JapaneseDictionary');
+        // The proxy is set up synchronously, so it must not wait for the service
+        // to start. Calling a method still starts it.
+        this.proxy = new JapaneseDictionaryProxy(
+            Gio.DBus.session,
+            'se.tedro.JapaneseDictionary',
+            '/se/tedro/JapaneseDictionary',
+            null,
+            null,
+            Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION | Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
+        );
         this._indicator = new Indicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
     }

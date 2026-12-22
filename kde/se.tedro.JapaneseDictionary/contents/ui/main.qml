@@ -19,6 +19,9 @@ PlasmoidItem {
     property bool capturing: false
     property string errorText: ""
 
+    // The state has been read back, or could not be.
+    signal refreshed()
+
     Plasmoid.icon: "se.tedro.JapaneseDictionary"
     toolTipMainText: "Japanese Dictionary"
     toolTipSubText: capturing ? "Capturing the clipboard" : ""
@@ -47,17 +50,21 @@ PlasmoidItem {
         });
     }
 
-    function refresh() {
+    function refresh(keepError) {
         call("GetCaptureClipboard", [], "", capture => {
-            root.errorText = "";
+            if (!keepError) {
+                root.errorText = "";
+            }
+
             root.capturing = !!capture;
-        });
+            root.refreshed();
+        }, () => root.refreshed());
     }
 
     function setCapture(enabled) {
         // Read the state back either way, so the switch shows what the
         // service actually does.
-        call("SetCaptureClipboard", [new DBus.bool(enabled)], "(b)", () => refresh(), () => refresh());
+        call("SetCaptureClipboard", [new DBus.bool(enabled)], "(b)", () => refresh(false), () => refresh(true));
     }
 
     function openDictionary() {
@@ -70,7 +77,7 @@ PlasmoidItem {
 
     onExpandedChanged: {
         if (expanded) {
-            refresh();
+            refresh(false);
         }
     }
 
@@ -82,7 +89,7 @@ PlasmoidItem {
         watchedService: root.service
         onRegisteredChanged: {
             if (registered) {
-                root.refresh();
+                root.refresh(false);
             } else {
                 root.capturing = false;
             }
@@ -91,7 +98,7 @@ PlasmoidItem {
 
     Component.onCompleted: {
         if (watcher.registered) {
-            refresh();
+            refresh(false);
         }
     }
 
@@ -150,6 +157,16 @@ PlasmoidItem {
                 text: "Capture clipboard 📋"
                 checked: root.capturing
                 onToggled: root.setCapture(captureSwitch.checked)
+
+                // Toggling changes `checked` without `capturing`, so when that
+                // stays the same the switch has to be put back.
+                Connections {
+                    target: root
+
+                    function onRefreshed() {
+                        captureSwitch.checked = Qt.binding(() => root.capturing);
+                    }
+                }
             }
 
             PlasmaComponents3.Label {

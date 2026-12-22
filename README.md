@@ -125,8 +125,7 @@ Or enable it in the extensions manager:
 
 ![Gnome extension](https://github.com/udoprog/jpv/blob/main/gfx/gnome-extension.png?raw=true)
 
-Clipboard capture is on once the extension is enabled. Turn it off and on from
-its panel item:
+Clipboard capture is off until you turn it on from the extension's panel item:
 
 <table>
 <tr>
@@ -152,7 +151,7 @@ with the Fedora RPM):
 ```sh
 SCHEMAS=~/.local/share/gnome-shell/extensions/jpv@tedro.se/schemas
 gsettings --schemadir $SCHEMAS get se.tedro.japanese-dictionary.plugins capture-clipboard-enabled
-gsettings --schemadir $SCHEMAS set se.tedro.japanese-dictionary.plugins capture-clipboard-enabled false
+gsettings --schemadir $SCHEMAS set se.tedro.japanese-dictionary.plugins capture-clipboard-enabled true
 ```
 
 <br>
