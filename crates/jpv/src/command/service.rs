@@ -146,7 +146,7 @@ pub(crate) async fn run(
         }
     };
 
-    let background = Background::new(
+    let (background, state) = Background::new(
         dirs,
         channel,
         config,
@@ -154,8 +154,7 @@ pub(crate) async fn run(
         system_events.clone(),
         tesseract,
         log,
-    )
-    .context(Message::StartingBackground)?;
+    );
 
     let mut windows = match &mut windows {
         Some(windows) => {
@@ -226,11 +225,11 @@ pub(crate) async fn run(
                 shutdown.notify_waiters();
             }
             Some(event) = receiver.recv() => {
-                background.handle_event(event, args, &mut tasks).await.context(Message::HandlingBackgroundEvent)?;
+                background.handle_event(event, args, &mut tasks, &state).await.context(Message::HandlingBackgroundEvent)?;
             }
             result = tasks.wait() => {
                 let completed = result.context(Message::WaitingForTasks)?;
-                background.complete_task(completed);
+                background.complete_task(completed, args, &state).await;
             }
             _ = shutdown_signal.as_mut() => {
                 tracing::info!("Shutting down...");

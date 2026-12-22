@@ -279,7 +279,7 @@ impl Server {
             api::GetConfig::KIND => {
                 let api::GetConfig =
                     musli::storage::decode(reader).context(super::Message::Decoding)?;
-                let database = self.bg.database().await;
+                let database = self.bg.database();
 
                 let missing_ocr = if self.bg.tesseract().is_none() {
                     Some(api::MissingOcr::for_platform())
@@ -288,7 +288,7 @@ impl Server {
                 };
 
                 let result = api::GetConfigResult {
-                    config: self.bg.config().await,
+                    config: self.bg.config(),
                     installed: database
                         .installed()
                         .context(super::Message::ReadingInstalled)?,
@@ -333,9 +333,11 @@ impl Server {
                 }
 
                 let config = if let Some(config) = request.config {
-                    let Some(config) = self.bg.update_config_from_web(config).await else {
-                        return Err(super::Message::UpdatingConfiguration.into());
-                    };
+                    let config = self
+                        .bg
+                        .update_config(config)
+                        .await
+                        .context(super::Message::UpdatingConfiguration)?;
 
                     Some(config)
                 } else {

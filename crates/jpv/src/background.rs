@@ -17,7 +17,7 @@ use lib::{api, data, Dirs};
 use tempfile::{NamedTempFile, PersistError};
 use tokio::fs;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{oneshot, watch, Mutex, RwLock};
+use tokio::sync::{oneshot, watch, Mutex};
 use tokio::task::JoinError;
 
 use crate::reporter::EventsReporter;
@@ -55,9 +55,8 @@ pub(crate) enum Message {
     OpeningDatabaseFiles,
     #[message("Opening the database")]
     OpeningDatabase,
-    #[cfg(all(unix, feature = "dbus"))]
-    #[message("Failed to save the configuration")]
-    SavingConfiguration,
+    #[message("The service is shutting down")]
+    ShuttingDown,
     #[message("Saving configuration to disk")]
     SavingConfigurationToDisk,
     #[message("Serializing configuration")]
@@ -134,20 +133,20 @@ pub(crate) struct BackgroundTasks {
     pub(crate) progress: HashMap<TaskName, system::TaskProgress>,
 }
 
-pub(crate) struct Mutable {
+/// The configuration and the database opened for it.
+struct Current {
     config: Config,
     database: Database,
 }
 
-impl Mutable {
-    /// Re-open the underlying database.
-    pub(crate) fn reopen_database(&mut self, indexes: &[PathBuf], dirs: &Dirs) -> Result<()> {
-        let indexes = data::open_from_args(indexes, dirs).context(Message::OpeningDatabaseFiles)?;
-        let db = lib::database::Database::open(indexes, &self.config)
-            .context(Message::OpeningDatabase)?;
-        self.database = db;
-        Ok(())
-    }
+/// State owned by the event loop, which is the only one to change it.
+///
+/// Everything else reads what was last published through [`Background`], and
+/// asks for changes by sending a [`BackgroundEvent`]. The integrations polled
+/// beside the event loop make no progress while it handles an event, so it must
+/// never wait for something they could hold, such as a shared lock.
+pub(crate) struct State {
+    current: watch::Sender<Current>,
 }
 
 /// Configuration to install.
@@ -159,10 +158,17 @@ pub struct Install {
     pub(crate) force: bool,
 }
 
+/// Where the event loop sends the outcome of an event.
+type Reply<T> = oneshot::Sender<Result<T>>;
+
 /// Events emitted by modifying the background service.
-pub enum BackgroundEvent {
-    /// Save configuration file.
-    SaveConfig(Config, oneshot::Sender<()>),
+pub(crate) enum BackgroundEvent {
+    /// Update the configuration on behalf of the web UI, replying with the one
+    /// now in use.
+    UpdateConfig(Config, Reply<Config>),
+    /// Turn clipboard capture on or off and save it in the configuration.
+    #[cfg(all(unix, feature = "dbus"))]
+    SetCaptureClipboard(bool, Reply<()>),
     /// Force a database rebuild.
     Install(Install),
     /// Cancel the task with the given id.
@@ -182,7 +188,7 @@ pub struct Background {
     shared: Arc<Shared>,
     channel: UnboundedSender<BackgroundEvent>,
     system_events: SystemEvents,
-    mutable: Arc<RwLock<Mutable>>,
+    current: watch::Receiver<Current>,
     tasks: Arc<StdMutex<BackgroundTasks>>,
     log: crate::log::Capture,
 }
@@ -196,22 +202,28 @@ impl Background {
         system_events: SystemEvents,
         tesseract: Option<tesseract::Tesseract>,
         log: crate::log::Capture,
-    ) -> Result<Self> {
+    ) -> (Self, State) {
         let tesseract = tesseract.map(Mutex::new);
 
-        Ok(Self {
+        let ocr = AtomicBool::new(config.ocr);
+        let capture_clipboard = watch::Sender::new(config.capture_clipboard);
+        let (sender, current) = watch::channel(Current { config, database });
+
+        let background = Self {
             shared: Arc::new(Shared {
                 dirs,
                 tesseract,
-                ocr: AtomicBool::new(config.ocr),
-                capture_clipboard: watch::Sender::new(config.capture_clipboard),
+                ocr,
+                capture_clipboard,
             }),
             channel,
             system_events,
-            mutable: Arc::new(RwLock::new(Mutable { config, database })),
+            current,
             tasks: Arc::new(StdMutex::new(BackgroundTasks::default())),
             log,
-        })
+        };
+
+        (background, State { current: sender })
     }
 
     /// Get tesseract API handle.
@@ -228,44 +240,18 @@ impl Background {
         self.log.read()
     }
 
-    /// Update the configuration on behalf of the web UI.
-    ///
-    /// The web UI has no control for `capture_clipboard`, so a config it sends
-    /// back may carry a stale value. Keep the current one, which can be changed
-    /// over D-Bus.
-    pub(crate) async fn update_config_from_web(&self, mut config: Config) -> Option<Config> {
-        config.capture_clipboard = *self.shared.capture_clipboard.borrow();
-        self.update_config(config).await
+    /// Update the configuration on behalf of the web UI, returning the one now
+    /// in use.
+    pub(crate) async fn update_config(&self, config: Config) -> Result<Config> {
+        self.request(|reply| BackgroundEvent::UpdateConfig(config, reply))
+            .await
     }
 
-    /// Update current configuration.
-    pub(crate) async fn update_config(&self, mut config: Config) -> Option<Config> {
+    /// Send an event to the event loop and wait for its reply.
+    async fn request<T>(&self, event: impl FnOnce(Reply<T>) -> BackgroundEvent) -> Result<T> {
         let (sender, receiver) = oneshot::channel();
-
-        // Complement missing index formats.
-        for format in IndexFormat::all() {
-            if !config.indexes.contains_key(format.id()) {
-                config
-                    .indexes
-                    .insert(format.id().to_string(), format.default_config(false));
-            }
-        }
-
-        let _ = self
-            .channel
-            .send(BackgroundEvent::SaveConfig(config.clone(), sender));
-
-        if receiver.await.is_err() {
-            return None;
-        }
-
-        self.shared.ocr.store(config.ocr, Ordering::SeqCst);
-        self.shared
-            .capture_clipboard
-            .send_replace(config.capture_clipboard);
-        self.mutable.write().await.config = config.clone();
-        self.system_events.send(system::Event::Refresh);
-        Some(config)
+        let _ = self.channel.send(event(sender));
+        receiver.await.ok().context(Message::ShuttingDown)?
     }
 
     /// Whether the clipboard is captured.
@@ -282,22 +268,8 @@ impl Background {
     /// Turn clipboard capture on or off and save it in the configuration.
     #[cfg(all(unix, feature = "dbus"))]
     pub(crate) async fn set_capture_clipboard(&self, capture: bool) -> Result<()> {
-        self.shared.capture_clipboard.send_replace(capture);
-
-        let mut config = self.config().await;
-
-        if config.capture_clipboard == capture {
-            return Ok(());
-        }
-
-        config.capture_clipboard = capture;
-
-        if self.update_config(config).await.is_none() {
-            return Err(Message::SavingConfiguration.into());
-        }
-
-        tracing::info!(capture, "Clipboard capture changed");
-        Ok(())
+        self.request(|reply| BackgroundEvent::SetCaptureClipboard(capture, reply))
+            .await
     }
 
     /// Trigger a custom installation.
@@ -320,13 +292,13 @@ impl Background {
     }
 
     /// Access current configuration.
-    pub(crate) async fn config(&self) -> Config {
-        self.mutable.read().await.config.clone()
+    pub(crate) fn config(&self) -> Config {
+        self.current.borrow().config.clone()
     }
 
     /// Access the database currently in use.
-    pub(crate) async fn database(&self) -> Database {
-        self.mutable.read().await.database.clone()
+    pub(crate) fn database(&self) -> Database {
+        self.current.borrow().database.clone()
     }
 
     /// Mark the given task as started.
@@ -351,11 +323,19 @@ impl Background {
         );
     }
 
-    /// Mark the given task as completed.
-    pub(crate) fn complete_task(&self, completed: CompletedTask) {
+    /// Mark the given task as completed, and start using what it built.
+    pub(crate) async fn complete_task(&self, completed: CompletedTask, args: &Args, state: &State) {
         let Some(name) = completed.name() else {
             return;
         };
+
+        let TaskName::Build(id) = name;
+        let mut config = self.config();
+        config.set_installing(id, false);
+
+        if let Err(error) = self.publish(config, args, state).await {
+            error.log();
+        }
 
         let Some(task) = self.lock_tasks().progress.remove(name) else {
             return;
@@ -369,61 +349,116 @@ impl Background {
             }));
     }
 
+    /// Publish `config` and the database opened for it. If that fails to open,
+    /// the previous database stays in use.
+    async fn publish(&self, config: Config, args: &Args, state: &State) -> Result<()> {
+        let opened = tokio::task::spawn_blocking({
+            let shared = self.shared.clone();
+            let indexes = args.index.clone();
+            let config = config.clone();
+
+            move || {
+                let indexes = data::open_from_args(&indexes, &shared.dirs)
+                    .context(Message::OpeningDatabaseFiles)?;
+                Database::open(indexes, &config).context(Message::OpeningDatabase)
+            }
+        })
+        .await
+        .context(Message::BlockingTask)
+        .and_then(|result| result)
+        .context(Message::ReopeningDatabase);
+
+        let (database, result) = match opened {
+            Ok(database) => (database, Ok(())),
+            Err(error) => (self.database(), Err(error)),
+        };
+
+        state.current.send_replace(Current { config, database });
+        self.system_events.send(system::Event::Refresh);
+        result
+    }
+
+    /// Save `config` and start using it. Failures are only logged.
+    async fn save_config(&self, config: Config, args: &Args, state: &State) {
+        if let Err(error) = self
+            .write_config(config.clone())
+            .await
+            .context(Message::SavingConfigurationToDisk)
+        {
+            error.log();
+        }
+
+        self.shared.ocr.store(config.ocr, Ordering::SeqCst);
+        self.shared
+            .capture_clipboard
+            .send_replace(config.capture_clipboard);
+
+        if let Err(error) = self.publish(config, args, state).await {
+            error.log();
+        }
+    }
+
+    async fn write_config(&self, config: Config) -> Result<()> {
+        let path = self.shared.dirs.config_path();
+        let config_dir = self.shared.dirs.config_dir().to_owned();
+
+        ensure_parent_dir(&path).await?;
+
+        tokio::task::spawn_blocking(move || {
+            let config =
+                lib::toml::to_string_pretty(&config).context(Message::SerializingConfiguration)?;
+
+            let mut tempfile = NamedTempFile::new_in(&config_dir)
+                .with_context(|| Message::Writing(path.clone()))?;
+            std::io::copy(&mut config.as_bytes(), &mut tempfile)
+                .with_context(|| Message::Writing(path.clone()))?;
+            tempfile
+                .persist(&path)
+                .with_context(|| Message::Writing(path.clone()))?;
+            tracing::info!("Wrote new configuration to {}", path.display());
+            Ok(())
+        })
+        .await
+        .context(Message::BlockingTask)?
+    }
+
     /// Handle a background event.
     pub(crate) async fn handle_event(
         &self,
         event: BackgroundEvent,
         args: &Args,
         tasks: &mut Tasks,
+        state: &State,
     ) -> Result<()> {
-        macro_rules! report {
-            ($($result:expr),* $(,)?) => {{
-                $(
-                    if let Err(error) = $result {
-                        error.log();
-                    }
-                )*
-            }};
-        }
-
         match event {
-            BackgroundEvent::SaveConfig(config, callback) => {
-                let path = self.shared.dirs.config_path();
+            BackgroundEvent::UpdateConfig(mut config, reply) => {
+                // Complement missing index formats.
+                for format in IndexFormat::all() {
+                    if !config.indexes.contains_key(format.id()) {
+                        config
+                            .indexes
+                            .insert(format.id().to_string(), format.default_config(false));
+                    }
+                }
 
-                let config_dir = self.shared.dirs.config_dir().to_owned();
-                let new_config = config.clone();
+                // The web UI has no control for this, so what it sends back
+                // may be stale. It can be changed over D-Bus.
+                config.capture_clipboard = self.config().capture_clipboard;
 
-                let task = async {
-                    ensure_parent_dir(&path).await?;
+                self.save_config(config.clone(), args, state).await;
+                let _ = reply.send(Ok(config));
+            }
+            #[cfg(all(unix, feature = "dbus"))]
+            BackgroundEvent::SetCaptureClipboard(capture, reply) => {
+                let mut config = self.config();
 
-                    tokio::task::spawn_blocking(move || {
-                        let config = lib::toml::to_string_pretty(&config)
-                            .context(Message::SerializingConfiguration)?;
+                if config.capture_clipboard != capture {
+                    config.capture_clipboard = capture;
+                    self.save_config(config, args, state).await;
+                    tracing::info!(capture, "Clipboard capture changed");
+                }
 
-                        let mut tempfile = NamedTempFile::new_in(&config_dir)
-                            .with_context(|| Message::Writing(path.clone()))?;
-                        std::io::copy(&mut config.as_bytes(), &mut tempfile)
-                            .with_context(|| Message::Writing(path.clone()))?;
-                        tempfile
-                            .persist(&path)
-                            .with_context(|| Message::Writing(path.clone()))?;
-                        tracing::info!("Wrote new configuration to {}", path.display());
-                        Ok::<_, Error>(())
-                    })
-                    .await
-                    .context(Message::BlockingTask)?
-                };
-
-                let task1 = task.await.context(Message::SavingConfigurationToDisk);
-
-                let mut mutable = self.mutable.write().await;
-                mutable.config = new_config;
-                let task2 = mutable
-                    .reopen_database(&args.index[..], &self.shared.dirs)
-                    .context(Message::ReopeningDatabase);
-
-                report!(task1, task2);
-                let _ = callback.send(());
+                let _ = reply.send(Ok(()));
             }
             BackgroundEvent::Cancel(id) => {
                 if tasks.cancel(&id) {
@@ -433,7 +468,7 @@ impl Background {
                 }
             }
             BackgroundEvent::Install(install_all) => {
-                let config = self.config().await;
+                let mut config = self.config();
 
                 let to_download = config_to_download(
                     &config,
@@ -459,9 +494,6 @@ impl Background {
                     let steps = if to_download.glosses.is_some() { 8 } else { 6 };
                     self.start_task(&completion, steps);
 
-                    let mutable = self.mutable.clone();
-                    let index = args.index.clone();
-
                     let reporter = Arc::new(EventsReporter {
                         tasks: self.tasks.clone(),
                         system_events: self.system_events.clone(),
@@ -470,52 +502,35 @@ impl Background {
 
                     tokio::spawn({
                         let shared = self.shared.clone();
-                        let system_events = self.system_events.clone();
 
                         async move {
                             // Capture the completion handler so that it is dropped with the task.
                             let mut completion = completion;
                             let token = Token::default();
 
-                            let task1 = cancellable(
+                            let result = cancellable(
                                 &token,
                                 shutdown,
                                 build(reporter.clone(), &token, &shared.dirs, &to_download, force),
                             )
                             .await;
 
-                            let task1 = if token.is_set() {
+                            if token.is_set() {
                                 tracing::info!("Cancelled building `{}`", to_download.name);
                                 completion.set_cancelled();
-                                Ok(false)
-                            } else {
-                                task1.context(Message::RebuildingDatabase)
-                            };
-
-                            let mut mutable = mutable.write().await;
-                            mutable.config.set_installing(&to_download.name, false);
-                            let task2 = mutable
-                                .reopen_database(&index[..], &shared.dirs)
-                                .context(Message::ReopeningDatabase);
-
-                            report!(task1, task2);
-                            system_events.send(system::Event::Refresh);
+                            } else if let Err(error) = result.context(Message::RebuildingDatabase) {
+                                error.log();
+                            }
                         }
                     });
                 }
 
                 if !installing.is_empty() {
-                    let mut mutable = self.mutable.write().await;
-
                     for id in installing {
-                        mutable.config.set_installing(&id, true);
+                        config.set_installing(&id, true);
                     }
 
-                    mutable
-                        .reopen_database(&args.index[..], &self.shared.dirs)
-                        .context(Message::ReopeningDatabase)?;
-
-                    self.system_events.send(system::Event::Refresh);
+                    self.publish(config, args, state).await?;
                 }
             }
         }
@@ -1033,5 +1048,100 @@ mod tests {
         let mut overrides = DownloadOverrides::default();
         overrides.insert("jmdict", "/cli/JMdict_e.gz");
         assert_eq!(paths(overrides), [Some("/cli/JMdict_e.gz".to_owned())]);
+    }
+
+    /// The D-Bus integration is polled by the same `select!` as the events, so
+    /// it makes no progress while one is being handled.
+    #[cfg(all(unix, feature = "dbus"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn capture_is_toggled_while_busy() {
+        use std::pin::pin;
+        use std::time::Duration;
+
+        use lib::database::Database;
+
+        use super::{Background, Install};
+        use crate::system::SystemEvents;
+        use crate::tasks::Tasks;
+
+        const TOGGLES: usize = 201;
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = kradfile(dir.path()).path.unwrap();
+        let args = crate::Args {
+            index: Vec::new(),
+            command: None,
+        };
+
+        let mut config = config();
+        config.indexes.retain(|id, _| id == "kradfile");
+        let index = config.indexes.get_mut("kradfile").unwrap();
+        index.enabled = true;
+        index.path = Some(source.to_str().unwrap().to_owned());
+
+        let database = Database::open([], &config).unwrap();
+        let system_events = SystemEvents::new();
+        let (_, log) = crate::log::new(system_events.clone());
+        let (channel, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+
+        let (background, state) = Background::new(
+            Dirs::in_root(dir.path()),
+            channel,
+            config.clone(),
+            database,
+            system_events,
+            None,
+            log,
+        );
+
+        let mut clients = tokio::task::JoinSet::new();
+
+        for _ in 0..3 {
+            let background = background.clone();
+            let config = config.clone();
+
+            clients.spawn(async move {
+                loop {
+                    background.install(Install::default());
+                    let _ = background.update_config(config.clone()).await;
+                    background.database();
+                }
+            });
+        }
+
+        let run = async {
+            let mut tasks = Tasks::new();
+
+            let mut toggles = pin!(async {
+                for n in 0..TOGGLES {
+                    background.set_capture_clipboard(n % 2 == 0).await.unwrap();
+                }
+            });
+
+            loop {
+                tokio::select! {
+                    _ = toggles.as_mut() => break,
+                    Some(event) = receiver.recv() => {
+                        background.handle_event(event, &args, &mut tasks, &state).await.unwrap();
+                    }
+                    completed = tasks.wait() => {
+                        background.complete_task(completed.unwrap(), &args, &state).await;
+                    }
+                }
+            }
+
+            tasks.finish().await;
+        };
+
+        tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .expect("the event loop should not hang");
+
+        assert!(background.config().capture_clipboard);
+        assert!(
+            Config::load(&Dirs::in_root(dir.path()))
+                .unwrap()
+                .capture_clipboard
+        );
     }
 }

@@ -77,8 +77,6 @@ pub(crate) enum Message {
     Binding(SocketAddr),
     #[message("Reading the listening address")]
     LocalAddress,
-    #[message("Starting the background service")]
-    StartingBackground,
     #[message("Setting up the web server")]
     SettingUpWeb,
     #[message("Running the web server")]

@@ -29,38 +29,57 @@ enum Source {
 
 /// Directories helper.
 pub struct Dirs {
-    project_dirs: ProjectDirs,
+    config: PathBuf,
+    data: PathBuf,
+    cache: PathBuf,
 }
 
 impl Dirs {
     /// Open directories for this project.
     pub fn open() -> Result<Dirs> {
+        let dirs = ProjectDirs::from("se", "tedro", "jpv").context(Message::BaseDirectories)?;
+
         Ok(Dirs {
-            project_dirs: directories::ProjectDirs::from("se", "tedro", "jpv")
-                .context(Message::BaseDirectories)?,
+            config: dirs.config_dir().to_owned(),
+            data: dirs.data_dir().to_owned(),
+            cache: dirs.cache_dir().to_owned(),
         })
+    }
+
+    /// Use the `config`, `data` and `cache` directories inside of `root`.
+    pub fn in_root<P>(root: P) -> Dirs
+    where
+        P: AsRef<Path>,
+    {
+        let root = root.as_ref();
+
+        Dirs {
+            config: root.join("config"),
+            data: root.join("data"),
+            cache: root.join("cache"),
+        }
     }
 
     /// Get the configuration directory.
     pub fn config_dir(&self) -> &Path {
-        self.project_dirs.config_dir()
+        &self.config
     }
 
     /// Get the path of the configuration file.
     pub fn config_path(&self) -> PathBuf {
-        self.project_dirs.config_dir().join("config.toml")
+        self.config.join("config.toml")
     }
 
     /// The path to an individual index.
     pub fn index_path(&self, name: &str) -> PathBuf {
-        self.project_dirs.data_dir().join(format!("{name}.index"))
+        self.data.join(format!("{name}.index"))
     }
 
     /// Get the paths of all installed indexes.
     pub fn indexes(&self) -> Result<Vec<PathBuf>> {
         let mut indexes = Vec::new();
 
-        let d = match fs::read_dir(self.project_dirs.data_dir()) {
+        let d = match fs::read_dir(&self.data) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Ok(indexes);
@@ -91,6 +110,6 @@ impl Dirs {
     where
         P: AsRef<Path>,
     {
-        self.project_dirs.cache_dir().join(path)
+        self.cache.join(path)
     }
 }

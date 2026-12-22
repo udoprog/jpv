@@ -107,6 +107,7 @@ pub(crate) enum Source {
     Database(database::Error),
     TryFromInt(TryFromIntError),
     Join(tokio::task::JoinError),
+    Background(crate::background::Error),
 }
 
 pub(crate) fn setup(
@@ -171,13 +172,6 @@ impl RequestError {
             status: Some(StatusCode::NOT_FOUND),
         }
     }
-
-    fn internal(message: Message) -> Self {
-        Self {
-            error: Error::from(message),
-            status: Some(StatusCode::INTERNAL_SERVER_ERROR),
-        }
-    }
 }
 
 impl From<Error> for RequestError {
@@ -194,7 +188,7 @@ async fn entry(
     Path(sequence): Path<u32>,
     Extension(bg): Extension<Background>,
 ) -> RequestResult<Json<api::OwnedEntryResponse>> {
-    let db = bg.database().await;
+    let db = bg.database();
 
     let Some(entry) = db
         .sequence_to_entry(sequence)
@@ -220,7 +214,7 @@ async fn kanji(
 }
 
 async fn handle_kanji(bg: &Background, literal: &str) -> Result<Option<api::OwnedKanjiResponse>> {
-    let db = bg.database().await;
+    let db = bg.database();
 
     let Some(entry) = db
         .literal_to_kanji(literal)
@@ -252,7 +246,7 @@ async fn handle_search_request(
     bg: &Background,
     request: api::SearchRequest,
 ) -> Result<api::OwnedSearchResponse> {
-    let db = bg.database().await;
+    let db = bg.database();
     let search = db
         .search(&request.q)
         .with_context(|| Message::Searching(request.q.clone()))?;
@@ -300,7 +294,7 @@ async fn version() -> RequestResult<Json<VersionResponse>> {
 
 /// Read the current service configuration.
 async fn config(Extension(bg): Extension<Background>) -> RequestResult<Json<Config>> {
-    Ok(Json(bg.config().await))
+    Ok(Json(bg.config()))
 }
 
 /// Update the current service configuration.
@@ -308,9 +302,9 @@ async fn update_config(
     Extension(bg): Extension<Background>,
     axum::Json(config): axum::Json<Config>,
 ) -> RequestResult<Json<api::Empty>> {
-    if bg.update_config_from_web(config).await.is_none() {
-        return Err(RequestError::internal(Message::UpdatingConfiguration));
-    }
+    bg.update_config(config)
+        .await
+        .context(Message::UpdatingConfiguration)?;
 
     Ok(Json(api::Empty))
 }
@@ -335,7 +329,7 @@ async fn handle_analyze_request(
 ) -> Result<api::OwnedAnalyzeResponse> {
     let mut data = Vec::new();
 
-    let db = bg.database().await;
+    let db = bg.database();
 
     let analysis = db
         .analyze(&request.q, request.start)
