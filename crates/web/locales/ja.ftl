@@ -24,6 +24,7 @@ gloss-language-swe = スウェーデン語
 index-id = ID
 index-id-hint = 辞書の一意な識別子。[a-z]、[A-Z]、[0-9] のみ使用できます。
 index-id-invalid = [a-z]、[A-Z]、[0-9] からなる空でない文字列にしてください。
+index-id-taken = この ID の辞書はすでにあります。
 index-format = 形式
 index-url = URL
 index-source = 取得元

@@ -27,6 +27,7 @@ gloss-language-swe = Swedish
 index-id = Id
 index-id-hint = The unique identifier of the dictionary, must only contain [a-z], [A-Z], and [0-9].
 index-id-invalid = Must be a non-empty sequence of [a-z], [A-Z], and [0-9].
+index-id-taken = There is already a dictionary with this id.
 index-format = Format
 index-url = URL
 index-source = Source

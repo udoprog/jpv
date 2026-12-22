@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use lib::config::{ConfigIndex, IndexFormat};
 use phrasebook::yew023::PhrasesContext;
 use phrasebook::Phrases;
@@ -19,7 +21,7 @@ pub(crate) enum Msg {
 }
 
 /// Where the dictionary's source file comes from.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     Url,
     File,
@@ -34,14 +36,21 @@ impl Source {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum IdError {
+    Invalid,
+    Taken,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum UrlError {
     Empty,
     Invalid(String),
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Errors {
-    id: bool,
+    id: Option<IdError>,
     url: Option<UrlError>,
     path: bool,
     help: Option<String>,
@@ -49,12 +58,111 @@ struct Errors {
 
 impl Errors {
     fn is_empty(&self) -> bool {
-        !self.id && self.url.is_none() && !self.path
+        *self == Self::default()
     }
+}
+
+/// What has been entered into the form.
+struct Form {
+    /// Only asked for when adding a dictionary.
+    id: String,
+    format: IndexFormat,
+    description: String,
+    url: String,
+    source: Source,
+    path: String,
+    help: String,
+}
+
+impl Form {
+    fn new(index: Option<&ConfigIndex>) -> Self {
+        Self {
+            id: String::new(),
+            format: index.map(|i| i.format).unwrap_or_default(),
+            description: index
+                .and_then(|i| i.description.clone())
+                .unwrap_or_default(),
+            url: index.map(|i| i.url.clone()).unwrap_or_default(),
+            source: if index.and_then(|i| i.path()).is_some() {
+                Source::File
+            } else {
+                Source::Url
+            },
+            path: index.and_then(|i| i.path.clone()).unwrap_or_default(),
+            help: index.and_then(|i| i.help.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The dictionary as entered, keeping what the form doesn't edit from the
+    /// `index` it was opened for. A new dictionary is enabled.
+    fn to_index(&self, index: Option<&ConfigIndex>) -> ConfigIndex {
+        let path = match self.source {
+            Source::Url => "",
+            Source::File => &self.path,
+        };
+
+        ConfigIndex {
+            enabled: index.is_none_or(|i| i.enabled),
+            format: self.format,
+            description: optional(
+                &self.description,
+                index.and_then(|i| i.description.as_deref()),
+            ),
+            url: self.url.clone(),
+            gloss_url: index.and_then(|i| i.gloss_url.clone()),
+            path: optional(path, index.and_then(|i| i.path.as_deref())),
+            help: optional(&self.help, index.and_then(|i| i.help.as_deref())),
+        }
+    }
+
+    /// Validate the form, and its id against the `taken` ones if it is for a
+    /// new dictionary.
+    fn validate(&self, taken: Option<&BTreeSet<String>>) -> Errors {
+        let url = match self.source {
+            Source::File => None,
+            Source::Url if self.url.is_empty() => Some(UrlError::Empty),
+            Source::Url => Url::parse(&self.url)
+                .err()
+                .map(|error| UrlError::Invalid(error.to_string())),
+        };
+
+        let help = if self.help.is_empty() {
+            None
+        } else {
+            Url::parse(&self.help).err().map(|error| error.to_string())
+        };
+
+        Errors {
+            id: taken.and_then(|taken| self.validate_id(taken)),
+            url,
+            path: self.source == Source::File && self.path.trim().is_empty(),
+            help,
+        }
+    }
+
+    fn validate_id(&self, taken: &BTreeSet<String>) -> Option<IdError> {
+        if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(IdError::Invalid);
+        }
+
+        taken.contains(&self.id).then_some(IdError::Taken)
+    }
+}
+
+/// The value of an optional field, where an empty one is unset unless it
+/// already was empty in the configuration.
+fn optional(value: &str, previous: Option<&str>) -> Option<String> {
+    (!value.is_empty() || previous == Some("")).then(|| value.to_owned())
 }
 
 #[derive(Properties, PartialEq)]
 pub(crate) struct Props {
+    /// The id of the dictionary being edited, or none for a new one.
+    #[prop_or_default]
+    pub(crate) id: Option<AttrValue>,
+    /// Ids a new dictionary can't have.
+    #[prop_or_default]
+    pub(crate) taken: BTreeSet<String>,
     #[prop_or_default]
     pub(crate) index: Option<ConfigIndex>,
     #[prop_or_default]
@@ -75,16 +183,8 @@ pub(crate) struct Props {
 }
 
 pub(crate) struct EditIndex {
-    id: String,
-    format: IndexFormat,
-    description: String,
-    url: String,
-    source: Source,
-    path: String,
+    form: Form,
     browsing: bool,
-    /// Kept as is, since the form doesn't edit it.
-    gloss_url: Option<String>,
-    help: String,
     errors: Errors,
     l10n: PhrasesContext,
 }
@@ -94,53 +194,48 @@ impl Component for EditIndex {
     type Properties = Props;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let index = ctx.props().index.as_ref();
-
         Self {
-            id: String::new(),
-            format: index.map(|i| i.format).unwrap_or_default(),
-            description: index
-                .and_then(|i| i.description.clone())
-                .unwrap_or_default(),
-            url: index.map(|i| i.url.clone()).unwrap_or_default(),
-            source: if index.and_then(|i| i.path()).is_some() {
-                Source::File
-            } else {
-                Source::Url
-            },
-            path: index.and_then(|i| i.path.clone()).unwrap_or_default(),
+            form: Form::new(ctx.props().index.as_ref()),
             browsing: false,
-            gloss_url: index.and_then(|i| i.gloss_url.clone()),
-            help: index.and_then(|i| i.help.clone()).unwrap_or_default(),
             errors: Errors::default(),
             l10n: PhrasesContext::new(ctx.link(), ctx.link().callback(Msg::Phrases)),
         }
     }
 
+    fn changed(&mut self, ctx: &Context<Self>, old: &Self::Properties) -> bool {
+        let props = ctx.props();
+
+        if props.id.is_none() && props.taken != old.taken && !self.form.id.is_empty() {
+            self.errors.id = self.form.validate_id(&props.taken);
+        }
+
+        true
+    }
+
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::ChangeId(id) => {
-                self.id = id;
+                self.form.id = id;
                 self.validate(ctx);
             }
             Msg::ChangeFormat(format) => {
-                self.format = format;
+                self.form.format = format;
             }
             Msg::ChangeDescription(description) => {
-                self.description = description;
+                self.form.description = description;
             }
             Msg::ChangeUrl(url) => {
-                self.url = url;
+                self.form.url = url;
                 self.validate(ctx);
             }
             Msg::ChangeSource(source) => {
-                self.source = source;
+                self.form.source = source;
                 self.validate(ctx);
                 // An empty file is only an error once saving it is tried.
                 self.errors.path = false;
             }
             Msg::ChangePath(path) => {
-                self.path = path;
+                self.form.path = path;
                 self.browsing = false;
                 self.validate(ctx);
             }
@@ -148,29 +243,17 @@ impl Component for EditIndex {
                 self.browsing = browsing;
             }
             Msg::ChangeHelp(help) => {
-                self.help = help;
+                self.form.help = help;
                 self.validate(ctx);
             }
             Msg::Save => {
                 self.validate(ctx);
 
                 if self.errors.is_empty() {
-                    let index = ConfigIndex {
-                        enabled: true,
-                        format: self.format,
-                        description: Some(self.description.clone()),
-                        url: self.url.clone(),
-                        gloss_url: self.gloss_url.clone(),
-                        path: (self.source == Source::File).then(|| self.path.clone()),
-                        help: if self.help.is_empty() {
-                            None
-                        } else {
-                            Some(self.help.clone())
-                        },
-                    };
+                    let index = self.form.to_index(ctx.props().index.as_ref());
 
                     if let Some(onsave) = &ctx.props().onsavenew {
-                        onsave.emit((self.id.clone(), index));
+                        onsave.emit((self.form.id.clone(), index));
                     } else {
                         ctx.props().onsave.emit(index);
                     }
@@ -202,18 +285,24 @@ impl Component for EditIndex {
         let oncancel = ctx.props().oncancel.reform(|_| ());
         let onsave = ctx.link().callback(move |_| Msg::Save);
 
-        let id = ctx.props().onsavenew.is_some().then(|| {
-            let error = self
-                .errors
-                .id
-                .then(|| html!({ phrases.text("index-id-invalid") }));
+        // Several forms can be open at once.
+        let field = |name: &str| match &ctx.props().id {
+            Some(id) => AttrValue::from(format!("index-{id}-{name}")),
+            None => AttrValue::from(format!("new-index-{name}")),
+        };
+
+        let id = ctx.props().id.is_none().then(|| {
+            let error = self.errors.id.as_ref().map(|error| match error {
+                IdError::Invalid => html!({ phrases.text("index-id-invalid") }),
+                IdError::Taken => html!({ phrases.text("index-id-taken") }),
+            });
             let hint = html!({ phrases.text("index-id-hint") });
-            let describedby = sockel::field_describedby("index-id", true, error.is_some());
+            let describedby = sockel::field_describedby(&field("id"), true, error.is_some());
 
             html! {
-                <sockel::Field id="index-id" label={html!({ phrases.text("index-id") })} {hint} {error}>
-                    <sockel::TextInput id="index-id" value={self.id.clone()} on_input={on_id}
-                        disabled={pending} invalid={self.errors.id} {describedby} />
+                <sockel::Field id={field("id")} label={html!({ phrases.text("index-id") })} {hint} {error}>
+                    <sockel::TextInput id={field("id")} value={self.form.id.clone()} on_input={on_id}
+                        disabled={pending} invalid={self.errors.id.is_some()} {describedby} />
                 </sockel::Field>
             }
         });
@@ -256,14 +345,14 @@ impl Component for EditIndex {
             }
         });
 
-        let source = match self.source {
+        let source = match self.form.source {
             Source::Url => {
                 let describedby =
-                    sockel::field_describedby("index-url", false, url_error.is_some());
+                    sockel::field_describedby(&field("url"), false, url_error.is_some());
 
                 html! {
-                    <sockel::Field id="index-url" label={html!({ phrases.text("index-url") })} error={url_error.clone()}>
-                        <sockel::TextInput id="index-url" value={self.url.clone()} on_input={on_url}
+                    <sockel::Field id={field("url")} label={html!({ phrases.text("index-url") })} error={url_error.clone()}>
+                        <sockel::TextInput id={field("url")} value={self.form.url.clone()} on_input={on_url}
                             disabled={pending} invalid={url_error.is_some()} {describedby} />
                     </sockel::Field>
                 }
@@ -274,14 +363,14 @@ impl Component for EditIndex {
                     .path
                     .then(|| html!({ phrases.text("index-path-empty") }));
                 let hint = html!({ phrases.text("index-path-hint") });
-                let describedby = sockel::field_describedby("index-path", true, error.is_some());
+                let describedby = sockel::field_describedby(&field("path"), true, error.is_some());
                 let on_path = ctx.link().callback(Msg::ChangePath);
                 let onbrowse = ctx.link().callback(|_| Msg::Browse(true));
 
                 html! {
-                    <sockel::Field id="index-path" label={html!({ phrases.text("index-path") })} {hint} error={error.clone()}>
+                    <sockel::Field id={field("path")} label={html!({ phrases.text("index-path") })} {hint} error={error.clone()}>
                         <sockel::Cluster gap={sockel::Gap::Tight} nowrap={true}>
-                            <sockel::TextInput id="index-path" value={self.path.clone()} on_input={on_path}
+                            <sockel::TextInput id={field("path")} value={self.form.path.clone()} on_input={on_path}
                                 disabled={pending} invalid={error.is_some()} {describedby} spellcheck={false}
                                 class={sockel::class::IN_ROW} />
                             <sockel::Button disabled={pending} onclick={onbrowse} haspopup="dialog"
@@ -298,34 +387,35 @@ impl Component for EditIndex {
 
             html! {
                 <sockel::FileBrowser open={self.browsing} title={phrases.text("index-path-choose")}
-                    path={self.path.clone()} extensions={vec![AttrValue::from(".gz")]}
+                    path={self.form.path.clone()} extensions={vec![AttrValue::from(".gz")]}
                     list={ctx.props().list.clone()} {on_choose} {on_dismiss} testid="file-browser" />
             }
         };
 
         let help_error = self.errors.help.clone().map(|error| html!({ error }));
-        let help_describedby = sockel::field_describedby("index-help", false, help_error.is_some());
+        let help_describedby =
+            sockel::field_describedby(&field("help"), false, help_error.is_some());
 
         html! {
             <sockel::Card inset={sockel::Inset::Compact}>
                 <sockel::Stack>
-                    <sockel::Field id="index-format" label={html!({ phrases.text("index-format") })}>
-                        <sockel::Select<IndexFormat> id="index-format" options={format_options}
-                            value={Some(self.format)} on_change={on_format} disabled={pending} />
+                    <sockel::Field id={field("format")} label={html!({ phrases.text("index-format") })}>
+                        <sockel::Select<IndexFormat> id={field("format")} options={format_options}
+                            value={Some(self.form.format)} on_change={on_format} disabled={pending} />
                     </sockel::Field>
                     {id}
-                    <sockel::Field id="index-source" label={html!({ phrases.text("index-source") })} group={true}>
-                        <sockel::Choice options={source_options} value={Some(AttrValue::from(self.source.value()))}
-                            on_change={on_source} label={phrases.text("index-source")} labelled_by="index-source-label"
+                    <sockel::Field id={field("source")} label={html!({ phrases.text("index-source") })} group={true}>
+                        <sockel::Choice options={source_options} value={Some(AttrValue::from(self.form.source.value()))}
+                            on_change={on_source} label={phrases.text("index-source")} labelled_by={field("source-label")}
                             disabled={pending} />
                     </sockel::Field>
                     {source}
-                    <sockel::Field id="index-description" label={html!({ phrases.text("index-description") })}>
-                        <sockel::TextInput id="index-description" value={self.description.clone()} on_input={on_description}
+                    <sockel::Field id={field("description")} label={html!({ phrases.text("index-description") })}>
+                        <sockel::TextInput id={field("description")} value={self.form.description.clone()} on_input={on_description}
                             disabled={pending} />
                     </sockel::Field>
-                    <sockel::Field id="index-help" label={html!({ phrases.text("index-help") })} error={help_error.clone()}>
-                        <sockel::TextInput id="index-help" value={self.help.clone()} on_input={on_help}
+                    <sockel::Field id={field("help")} label={html!({ phrases.text("index-help") })} error={help_error.clone()}>
+                        <sockel::TextInput id={field("help")} value={self.form.help.clone()} on_input={on_help}
                             disabled={pending} invalid={help_error.is_some()} describedby={help_describedby} />
                     </sockel::Field>
                     <sockel::Cluster justify={sockel::Justify::Between}>
@@ -345,31 +435,106 @@ impl Component for EditIndex {
 
 impl EditIndex {
     fn validate(&mut self, ctx: &Context<Self>) {
-        if let Some(id) = ctx.props().onsavenew.is_some().then_some(&self.id) {
-            self.errors.id = id.is_empty()
-                || !id
-                    .chars()
-                    .all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9'));
-        }
+        let props = ctx.props();
+        self.errors = self
+            .form
+            .validate(props.id.is_none().then_some(&props.taken));
+    }
+}
 
-        self.errors.path = self.source == Source::File && self.path.trim().is_empty();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        if self.source == Source::File {
-            self.errors.url = None;
-        } else if self.url.is_empty() {
-            self.errors.url = Some(UrlError::Empty);
-        } else if let Err(error) = Url::parse(&self.url) {
-            self.errors.url = Some(UrlError::Invalid(error.to_string()));
-        } else {
-            self.errors.url = None;
-        }
+    fn index() -> ConfigIndex {
+        IndexFormat::Jmdict.default_config(true)
+    }
 
-        if self.help.is_empty() {
-            self.errors.help = None;
-        } else if let Err(error) = Url::parse(&self.help) {
-            self.errors.help = Some(error.to_string());
-        } else {
-            self.errors.help = None;
+    fn new_form(id: &str) -> Form {
+        Form {
+            id: id.to_owned(),
+            url: "http://example.com/dict.gz".to_owned(),
+            ..Form::new(None)
         }
+    }
+
+    #[test]
+    fn untouched_form_changes_nothing() {
+        let unset = ConfigIndex {
+            gloss_url: None,
+            description: None,
+            help: None,
+            ..index()
+        };
+
+        let empty = ConfigIndex {
+            gloss_url: Some(String::new()),
+            path: Some(String::new()),
+            description: Some(String::new()),
+            help: Some(String::new()),
+            ..index()
+        };
+
+        let file = ConfigIndex {
+            path: Some("/dict.gz".to_owned()),
+            ..index()
+        };
+
+        let disabled = ConfigIndex {
+            enabled: false,
+            ..index()
+        };
+
+        for index in [index(), unset, empty, file, disabled] {
+            assert_eq!(Form::new(Some(&index)).to_index(Some(&index)), index);
+        }
+    }
+
+    #[test]
+    fn cleared_fields_are_unset() {
+        let index = ConfigIndex {
+            path: Some("/dict.gz".to_owned()),
+            ..index()
+        };
+
+        let form = Form {
+            description: String::new(),
+            help: String::new(),
+            source: Source::Url,
+            ..Form::new(Some(&index))
+        };
+
+        let edited = form.to_index(Some(&index));
+        assert_eq!(edited.description, None);
+        assert_eq!(edited.help, None);
+        assert_eq!(edited.path, None);
+    }
+
+    #[test]
+    fn new_dictionary_is_enabled() {
+        assert!(new_form("extra").to_index(None).enabled);
+    }
+
+    #[test]
+    fn id_must_be_valid_and_free() {
+        let taken = BTreeSet::from(["jmdict".to_owned()]);
+        let id_error = |id: &str| new_form(id).validate(Some(&taken)).id;
+
+        assert_eq!(id_error(""), Some(IdError::Invalid));
+        assert_eq!(id_error("a b"), Some(IdError::Invalid));
+        assert_eq!(id_error("jmdict"), Some(IdError::Taken));
+        assert_eq!(id_error("extra"), None);
+        assert_eq!(new_form("").validate(None).id, None);
+    }
+
+    #[test]
+    fn invalid_help_is_an_error() {
+        let form = Form {
+            help: "not a url".to_owned(),
+            ..new_form("extra")
+        };
+
+        assert!(!form.validate(None).is_empty());
+        assert!(new_form("extra").validate(None).is_empty());
     }
 }

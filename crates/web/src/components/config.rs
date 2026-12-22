@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::mem::replace;
 
 use lib::api;
 use lib::config::ConfigIndex;
@@ -16,6 +17,9 @@ use super::{icons, spacing};
 
 pub(crate) enum Msg {
     GetConfig(api::GetConfigResult),
+    GetConfigFailed(Error),
+    Broadcast(api::OwnedBroadcastKind),
+    StateChange(ws::State),
     Toggle(String),
     ToggleOcr,
     IndexAdd,
@@ -34,6 +38,20 @@ pub(crate) enum Msg {
     Phrases(Phrases),
 }
 
+impl From<api::OwnedBroadcastKind> for Msg {
+    #[inline]
+    fn from(broadcast: api::OwnedBroadcastKind) -> Self {
+        Msg::Broadcast(broadcast)
+    }
+}
+
+impl From<ws::State> for Msg {
+    #[inline]
+    fn from(state: ws::State) -> Self {
+        Msg::StateChange(state)
+    }
+}
+
 #[derive(Properties, PartialEq)]
 pub(crate) struct Props {
     /// Whether the component is embedded or not.
@@ -47,24 +65,135 @@ pub(crate) struct Props {
     pub(crate) ws: ws::Handle,
 }
 
+/// The configuration being edited.
 struct State {
+    /// The configuration the service uses.
     remote: lib::config::Config,
+    /// The configuration with unsaved changes.
     local: lib::config::Config,
+    /// Dictionaries whose form is open.
+    editing: BTreeSet<String>,
+    /// Dictionaries to update once saved.
+    update: BTreeSet<String>,
+}
+
+impl State {
+    fn new(config: lib::config::Config) -> Self {
+        Self {
+            remote: config.clone(),
+            local: config,
+            editing: BTreeSet::new(),
+            update: BTreeSet::new(),
+        }
+    }
+
+    /// Use a newer configuration from the service, keeping unsaved changes.
+    fn refresh(&mut self, config: lib::config::Config) {
+        let remote = replace(&mut self.remote, config.clone());
+        let local = replace(&mut self.local, config);
+
+        for id in remote.indexes.keys() {
+            if !local.indexes.contains_key(id) {
+                self.local.indexes.remove(id);
+            }
+        }
+
+        for (id, index) in local.indexes {
+            if remote.indexes.get(&id) != Some(&index) {
+                self.local.indexes.insert(id, index);
+            }
+        }
+
+        if local.ocr != remote.ocr {
+            self.local.ocr = local.ocr;
+        }
+
+        let indexes = &self.local.indexes;
+        self.editing.retain(|id| indexes.contains_key(id));
+        self.update.retain(|id| indexes.contains_key(id));
+    }
+
+    /// Add a dictionary, unless there already is one with the same id.
+    fn add(&mut self, id: String, index: ConfigIndex) -> bool {
+        if self.local.indexes.contains_key(&id) {
+            return false;
+        }
+
+        self.local.indexes.insert(id, index);
+        true
+    }
+
+    /// Replace an edited dictionary and close its form.
+    fn edit(&mut self, id: &str, new_index: ConfigIndex) {
+        self.editing.remove(id);
+
+        if let Some(index) = self.local.indexes.get_mut(id) {
+            *index = new_index;
+        }
+    }
+
+    fn delete(&mut self, id: &str) {
+        self.editing.remove(id);
+        self.update.remove(id);
+        self.local.indexes.remove(id);
+    }
+
+    /// Toggle whether a dictionary is updated once saved, and close its form.
+    fn toggle_update(&mut self, id: String) {
+        self.editing.remove(&id);
+
+        if !self.update.remove(&id) {
+            self.update.insert(id);
+        }
+    }
+
+    /// Whether the dictionary has changes to save.
+    fn is_changed(&self, id: &str) -> bool {
+        self.update.contains(id) || self.local.indexes.get(id) != self.remote.indexes.get(id)
+    }
+
+    /// Whether there is anything to save.
+    fn has_changes(&self) -> bool {
+        self.local != self.remote || !self.update.is_empty()
+    }
+
+    /// The request saving every change.
+    fn to_request(&self) -> api::UpdateConfigRequest {
+        api::UpdateConfigRequest {
+            config: (self.local != self.remote).then(|| self.local.clone()),
+            update_indexes: self.update.iter().cloned().collect(),
+        }
+    }
+
+    /// Changes have been saved, with the resulting configuration if it changed.
+    fn saved(&mut self, config: Option<lib::config::Config>) {
+        if let Some(config) = config {
+            self.remote = config.clone();
+            self.local = config;
+        }
+
+        self.update.clear();
+        self.editing.clear();
+    }
 }
 
 pub(crate) struct Config {
+    /// Whether a save or an installation is waiting for its answer.
     pending: bool,
     error: Option<Error>,
+    load_error: Option<Error>,
     state: Option<State>,
     installing: BTreeSet<String>,
     installed: HashSet<String>,
     missing_ocr: Option<api::MissingOcr>,
-    edit_index: HashSet<String>,
-    update_indexes: HashSet<String>,
     index_add: bool,
+    connection: ws::State,
     request: ws::Request,
+    get_config: ws::Request,
     lister: Callback<sockel::ListRequest>,
     l10n: PhrasesContext,
+    _listener: ws::Listener,
+    _state_changes: ws::StateListener,
 }
 
 impl Component for Config {
@@ -72,51 +201,69 @@ impl Component for Config {
     type Properties = Props;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let request = ctx.props().ws.request(
-            api::GetConfig,
-            ctx.link().callback(|result| match result {
-                Ok(config) => Msg::GetConfig(config),
-                Err(error) => Msg::Error(error),
-            }),
-        );
+        let ws = &ctx.props().ws;
 
-        Self {
-            pending: true,
+        let mut this = Self {
+            pending: false,
             error: None,
+            load_error: None,
             state: None,
             installing: BTreeSet::new(),
             installed: HashSet::new(),
             missing_ocr: None,
-            edit_index: HashSet::new(),
-            update_indexes: HashSet::new(),
             index_add: false,
-            request,
-            lister: c::lister(&ctx.props().ws),
+            connection: ws.state(),
+            request: ws::Request::empty(),
+            get_config: ws::Request::empty(),
+            lister: c::lister(ws),
             l10n: PhrasesContext::new(ctx.link(), ctx.link().callback(Msg::Phrases)),
-        }
+            _listener: ws.listen(ctx),
+            _state_changes: ws.state_changes(ctx),
+        };
+
+        this.get_config(ctx);
+        this
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::GetConfig(result) => {
-                self.state = Some(State {
-                    remote: result.config.clone(),
-                    local: result.config,
-                });
+                match &mut self.state {
+                    Some(state) => state.refresh(result.config),
+                    None => self.state = Some(State::new(result.config)),
+                }
 
                 self.installing = result.installing;
                 self.installed = result.installed;
                 self.missing_ocr = result.missing_ocr;
-                self.pending = false;
-                self.error = None;
+            }
+            Msg::GetConfigFailed(error) => {
+                log::error!("{error:#}");
+                self.load_error = Some(error);
+            }
+            Msg::Broadcast(api::OwnedBroadcastKind::Refresh) => {
+                self.get_config(ctx);
+            }
+            Msg::Broadcast(..) => {
+                return false;
+            }
+            Msg::StateChange(connection) => {
+                self.connection = connection;
+
+                // What was asked over the lost connection is not answered, and
+                // the service may come back with another config. This is kept
+                // until the connection is open again.
+                if connection == ws::State::Closed {
+                    self.get_config(ctx);
+                }
             }
             Msg::Toggle(id) => {
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = &mut self.state {
                     state.local.toggle(&id);
                 }
             }
             Msg::ToggleOcr => {
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = &mut self.state {
                     state.local.ocr = !state.local.ocr;
                 }
             }
@@ -125,60 +272,50 @@ impl Component for Config {
             }
             Msg::IndexAddSave(id, index) => {
                 if let Some(state) = &mut self.state {
-                    state.local.indexes.insert(id, index);
+                    if state.add(id, index) {
+                        self.index_add = false;
+                    }
                 }
-
-                self.index_add = false;
             }
             Msg::IndexAddCancel => {
                 self.index_add = false;
             }
             Msg::IndexEdit(id) => {
-                self.edit_index.insert(id);
+                if let Some(state) = &mut self.state {
+                    state.editing.insert(id);
+                }
             }
             Msg::IndexCancel(id) => {
-                self.edit_index.remove(&id);
+                if let Some(state) = &mut self.state {
+                    state.editing.remove(&id);
+                }
             }
-            Msg::IndexSave(id, new_index) => {
-                self.edit_index.remove(&id);
-
-                if let Some(index) = self
-                    .state
-                    .as_mut()
-                    .and_then(|s| s.local.indexes.get_mut(&id))
-                {
-                    *index = new_index;
+            Msg::IndexSave(id, index) => {
+                if let Some(state) = &mut self.state {
+                    state.edit(&id, index);
                 }
             }
             Msg::IndexDelete(id) => {
-                self.edit_index.remove(&id);
-
                 if let Some(state) = &mut self.state {
-                    state.local.indexes.remove(&id);
+                    state.delete(&id);
                 }
             }
             Msg::IndexUpdate(id) => {
-                self.edit_index.remove(&id);
-
-                if self.update_indexes.contains(&id) {
-                    self.update_indexes.remove(&id);
-                } else {
-                    self.update_indexes.insert(id);
+                if let Some(state) = &mut self.state {
+                    state.toggle_update(id);
                 }
             }
             Msg::Save => {
-                if let Some(state) = &self.state {
-                    let config = (state.local != state.remote).then(|| state.local.clone());
-                    let update_indexes = self.update_indexes.iter().cloned().collect();
+                if !self.can_save() {
+                    return false;
+                }
 
+                if let Some(state) = &self.state {
                     self.pending = true;
                     self.error = None;
 
                     self.request = ctx.props().ws.request(
-                        api::UpdateConfigRequest {
-                            config,
-                            update_indexes,
-                        },
+                        state.to_request(),
                         ctx.link().callback(|result| match result {
                             Ok(api::UpdateConfigResponse { config }) => Msg::Saved(config),
                             Err(error) => Msg::Error(error),
@@ -187,15 +324,10 @@ impl Component for Config {
                 }
             }
             Msg::Saved(config) => {
-                if let Some(config) = config {
-                    if let Some(state) = &mut self.state {
-                        state.remote = config.clone();
-                        state.local = config;
-                    }
+                if let Some(state) = &mut self.state {
+                    state.saved(config);
                 }
 
-                self.update_indexes.clear();
-                self.edit_index.clear();
                 self.pending = false;
             }
             Msg::InstallAll => {
@@ -228,22 +360,19 @@ impl Component for Config {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let phrases = self.l10n.phrases();
+        let busy = self.pending || self.state.is_none();
         let mut indexes = Vec::new();
         let mut ocr = None;
 
         if let Some(state) = &self.state {
             for (id, index) in &state.local.indexes {
-                let is_updated =
-                    self.update_indexes.contains(id) || Some(index) != state.remote.indexes.get(id);
+                let is_updated = state.is_changed(id);
 
-                let checked = match &self.state {
-                    Some(state) => state.local.is_enabled(id),
-                    None => false,
-                };
+                let checked = index.enabled;
 
                 let installing = self.installing.contains(id);
 
-                if self.edit_index.contains(id) {
+                if state.editing.contains(id) {
                     let oncancel = ctx.link().callback({
                         let id = id.to_owned();
                         move |_| Msg::IndexCancel(id.clone())
@@ -264,8 +393,8 @@ impl Component for Config {
                         move |()| Msg::IndexUpdate(id.clone())
                     });
 
-                    let isupdate = self.update_indexes.contains(id);
-                    indexes.push(html!(<c::EditIndex index={index.clone()} pending={self.pending} {oncancel} {onsave} {ondelete} {onupdate} {isupdate} list={self.lister.clone()} />));
+                    let isupdate = state.update.contains(id);
+                    indexes.push(html!(<c::EditIndex key={id.as_str()} id={AttrValue::from(id.clone())} index={index.clone()} pending={busy} {oncancel} {onsave} {ondelete} {onupdate} {isupdate} list={self.lister.clone()} />));
                 } else {
                     let on_change = ctx.link().callback({
                         let id = id.to_owned();
@@ -309,10 +438,10 @@ impl Component for Config {
                     });
 
                     indexes.push(html! {
-                        <sockel::Card inset={sockel::Inset::Compact}>
+                        <sockel::Card key={id.as_str()} inset={sockel::Inset::Compact}>
                             <sockel::Cluster justify={sockel::Justify::Between}>
                                 <sockel::Cluster>
-                                    <sockel::Checkbox {checked} disabled={self.pending || installing} {on_change}>
+                                    <sockel::Checkbox {checked} disabled={busy || installing} {on_change}>
                                         <span class={class::INDEX_ID}>{id.to_owned()}</span>
                                         {spacing()}
                                         <span>{index.description.clone()}</span>
@@ -352,7 +481,7 @@ impl Component for Config {
 
                 html! {
                     <>
-                        <sockel::Checkbox {checked} disabled={self.pending} {on_change}>{phrases.text("config-ocr-support")}</sockel::Checkbox>
+                        <sockel::Checkbox {checked} disabled={busy} {on_change}>{phrases.text("config-ocr-support")}</sockel::Checkbox>
                         {for missing_ocr}
                     </>
                 }
@@ -360,6 +489,12 @@ impl Component for Config {
         }
 
         let add = if self.index_add {
+            let taken = self
+                .state
+                .iter()
+                .flat_map(|state| state.local.indexes.keys().cloned())
+                .collect::<BTreeSet<_>>();
+
             let oncancel = ctx.link().callback(move |_| Msg::IndexAddCancel);
 
             let onsave = ctx
@@ -367,7 +502,7 @@ impl Component for Config {
                 .callback(move |(id, index)| Msg::IndexAddSave(id, index));
 
             html! {
-                <c::EditIndex pending={self.pending} {oncancel} onsavenew={onsave} list={self.lister.clone()} />
+                <c::EditIndex pending={busy} {taken} {oncancel} onsavenew={onsave} list={self.lister.clone()} />
             }
         } else {
             let onclick = ctx.link().callback(|_| Msg::IndexAdd);
@@ -376,15 +511,15 @@ impl Component for Config {
 
             html! {
                 <sockel::Cluster justify={sockel::Justify::End}>
-                    <sockel::Button icon={icons::glyph(sockel::Glyph::Plus)} disabled={self.pending} {onclick}>{phrases.text("config-new-dictionary")}</sockel::Button>
-                    <sockel::Button icon={icons::named(icons::DOWNLOAD)} disabled={self.pending} onclick={onrebuild} tip={phrases.text("config-install-all-tip")}>{phrases.text("config-install-all")}</sockel::Button>
+                    <sockel::Button icon={icons::glyph(sockel::Glyph::Plus)} disabled={busy} {onclick}>{phrases.text("config-new-dictionary")}</sockel::Button>
+                    <sockel::Button icon={icons::named(icons::DOWNLOAD)} disabled={busy || self.connection != ws::State::Open} onclick={onrebuild} tip={phrases.text("config-install-all-tip")}>{phrases.text("config-install-all")}</sockel::Button>
                 </sockel::Cluster>
             }
         };
 
         let dictionaries = html! {
             <>
-                {for indexes}
+                {indexes.into_iter().collect::<Html>()}
                 {add}
             </>
         };
@@ -417,17 +552,15 @@ impl Component for Config {
             }
         });
 
-        let disabled = self.pending
-            || matches!(&self.state, Some(s) if s.local == s.remote)
-                && self.update_indexes.is_empty();
+        let disabled = !self.can_save();
 
-        let pending = self.pending.then(|| {
+        let pending = (busy && self.load_error.is_none()).then(|| {
             html! {
                 <div>{phrases.text("loading")}</div>
             }
         });
 
-        let error = self.error.as_ref().map(|error| {
+        let error = self.error.iter().chain(&self.load_error).map(|error| {
             html! {
                 <sockel::Notice tone={sockel::Tone::Danger}>{error.describe(phrases)}</sockel::Notice>
             }
@@ -441,7 +574,7 @@ impl Component for Config {
                 </sockel::Cluster>
 
                 {pending}
-                {error}
+                {for error}
 
                 <c::LanguagePicker />
                 <c::GlossLanguagePicker />
@@ -470,11 +603,144 @@ impl Component for Config {
     }
 }
 
+impl Config {
+    /// Ask for the configuration and what is installed, replacing any earlier
+    /// request.
+    fn get_config(&mut self, ctx: &Context<Self>) {
+        self.load_error = None;
+        self.get_config = ctx.props().ws.request(
+            api::GetConfig,
+            ctx.link().callback(|result| match result {
+                Ok(config) => Msg::GetConfig(config),
+                Err(error) => Msg::GetConfigFailed(error),
+            }),
+        );
+    }
+
+    /// A save made while disconnected would only be sent once the connection
+    /// is back, and be lost if the page is left before that.
+    fn can_save(&self) -> bool {
+        !self.pending
+            && self.connection == ws::State::Open
+            && self.state.as_ref().is_some_and(State::has_changes)
+    }
+}
+
 fn log_level_tone(level: &str) -> sockel::Tone {
     match level {
         "info" => sockel::Tone::Accent,
         "warn" => sockel::Tone::Warning,
         "error" => sockel::Tone::Danger,
         _ => sockel::Tone::Neutral,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lib::config::{Config, IndexFormat};
+
+    use super::*;
+
+    fn state() -> State {
+        State::new(Config::default())
+    }
+
+    fn index(url: &str) -> ConfigIndex {
+        ConfigIndex {
+            url: url.to_owned(),
+            ..IndexFormat::Jmdict.default_config(true)
+        }
+    }
+
+    #[test]
+    fn add_keeps_existing() {
+        let mut state = state();
+
+        assert!(!state.add("jmdict".to_owned(), index("http://example.com")));
+        assert!(!state.has_changes());
+
+        assert!(state.add("extra".to_owned(), index("http://example.com")));
+        assert!(state.is_changed("extra"));
+        assert!(!state.is_changed("jmdict"));
+    }
+
+    #[test]
+    fn saving_an_untouched_form_changes_nothing() {
+        let mut state = state();
+        state.editing.insert("jmdict".to_owned());
+
+        let index = state.local.indexes["jmdict"].clone();
+        state.edit("jmdict", index);
+
+        assert!(state.editing.is_empty());
+        assert!(!state.has_changes());
+    }
+
+    #[test]
+    fn delete_forgets_dictionary() {
+        let mut state = state();
+        state.toggle_update("jmdict".to_owned());
+        state.editing.insert("jmdict".to_owned());
+        state.editing.insert("jmnedict".to_owned());
+        state.delete("jmdict");
+
+        let request = state.to_request();
+        assert!(request.update_indexes.is_empty());
+        assert!(!request.config.unwrap().indexes.contains_key("jmdict"));
+        assert_eq!(state.editing, BTreeSet::from(["jmnedict".to_owned()]));
+    }
+
+    #[test]
+    fn update_alone_sends_no_config() {
+        let mut state = state();
+        state.toggle_update("jmdict".to_owned());
+        assert!(state.has_changes());
+
+        let request = state.to_request();
+        assert!(request.config.is_none());
+        assert_eq!(request.update_indexes, ["jmdict"]);
+
+        state.saved(None);
+        assert!(!state.has_changes());
+    }
+
+    #[test]
+    fn refresh_keeps_unsaved_changes() {
+        let mut state = state();
+        state.local.toggle("kanjidic2");
+        state.local.ocr = false;
+        state.delete("kradfile");
+        state.add("extra".to_owned(), index("http://example.com/extra"));
+        state.editing.insert("jmdict".to_owned());
+
+        let mut config = Config::default();
+        config.toggle("jmnedict");
+        config.capture_clipboard = true;
+        state.refresh(config.clone());
+
+        assert_eq!(state.remote, config);
+        assert!(!state.local.is_enabled("kanjidic2"));
+        assert!(!state.local.is_enabled("jmnedict"));
+        assert!(!state.local.ocr);
+        assert!(state.local.capture_clipboard);
+        assert!(!state.local.indexes.contains_key("kradfile"));
+        assert!(state.local.indexes.contains_key("extra"));
+        assert!(!state.is_changed("jmnedict"));
+        assert!(state.editing.contains("jmdict"));
+    }
+
+    #[test]
+    fn refresh_forgets_removed_dictionaries() {
+        let mut state = state();
+        state.editing.insert("jmdict".to_owned());
+        state.toggle_update("jmnedict".to_owned());
+
+        let mut config = Config::default();
+        config.indexes.remove("jmdict");
+        config.indexes.remove("jmnedict");
+        state.refresh(config);
+
+        assert!(state.editing.is_empty());
+        assert!(!state.has_changes());
     }
 }
