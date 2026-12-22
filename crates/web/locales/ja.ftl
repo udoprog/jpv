@@ -107,6 +107,8 @@ missing-dictionaries = 不足している辞書：
 fix-in-settings = 設定で直す
 ocr-missing = OCR サポートが有効ですがインストールされていません
 disable-ocr = 無効にする
+disconnected = サービスに接続されていません。再接続されるまで、表示内容が古い可能性があります。
+search-failed = 検索に失敗しました：{ $error }
 
 entry-other-kana = その他の仮名
 entry-other-kanji = その他の漢字

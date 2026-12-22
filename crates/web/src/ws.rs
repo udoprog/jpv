@@ -37,7 +37,6 @@ pub struct Service<C> {
     shared: Rc<Shared>,
     socket: Option<WebSocket>,
     opened: Option<Opened>,
-    state: State,
     buffer: Vec<(api::OwnedClientRequestEnvelope, Vec<u8>)>,
     /// Requests sent over the current socket which have not been answered,
     /// as `(index, serial)`. They are failed if the socket closes.
@@ -49,7 +48,6 @@ pub struct Service<C> {
     on_message: Closure<dyn Fn(MessageEvent)>,
     on_error: Closure<dyn Fn(Event)>,
     _timeout: Option<Timeout>,
-    _ping_timeout: Option<Timeout>,
     _marker: PhantomData<C>,
 }
 
@@ -61,6 +59,7 @@ where
     pub(crate) fn new(ctx: &Context<C>) -> (Self, Handle) {
         let shared = Rc::new(Shared {
             serial: Cell::new(0),
+            state: Cell::new(State::Connecting),
             onmessage: ctx.link().callback(Msg::ClientRequest),
             requests: RefCell::new(Slab::new()),
             broadcasts: RefCell::new(Slab::new()),
@@ -111,7 +110,6 @@ where
             shared: shared.clone(),
             socket: None,
             opened: None,
-            state: State::Closed,
             buffer: Vec::new(),
             in_flight: Vec::new(),
             output: Vec::new(),
@@ -121,7 +119,6 @@ where
             on_message,
             on_error,
             _timeout: None,
-            _ping_timeout: None,
             _marker: PhantomData,
         };
 
@@ -223,14 +220,12 @@ where
     }
 
     fn emit_state_change(&mut self, state: State) {
-        if self.state != state {
+        if self.shared.state.replace(state) != state {
             let callbacks = self.shared.state_changes.borrow();
 
             for (_, callback) in callbacks.iter() {
                 callback.emit(state);
             }
-
-            self.state = state;
         }
     }
 
@@ -248,7 +243,9 @@ where
                 let buffer = take(&mut self.buffer);
 
                 for (message, body) in buffer {
-                    self.send_request(message, body);
+                    if self.shared.is_pending(message.index, message.serial) {
+                        self.send_request(message, body);
+                    }
                 }
             }
             Msg::Close(e) => {
@@ -271,7 +268,7 @@ where
                     }
                 };
 
-                log::info!("Got client event: {:?}", event);
+                log::trace!("Got client event: {}", event_kind(&event));
 
                 match event {
                     api::ClientEvent::Broadcast(event) => {
@@ -312,7 +309,7 @@ where
                                     .callback
                                     .emit(Err(Error::from(Message::Service(error.to_string()))));
                             } else {
-                                let at = buffer.len() - reader.remaining();
+                                let at = buffer.len().saturating_sub(reader.remaining());
                                 pending.callback.emit(Ok((buffer, at)));
                             }
                         }
@@ -327,6 +324,9 @@ where
             }
             Msg::ClientRequest((request, body)) => {
                 if self.opened.is_none() {
+                    let shared = &self.shared;
+                    self.buffer
+                        .retain(|(r, _)| shared.is_pending(r.index, r.serial));
                     self.buffer.push((request, body));
                     return;
                 }
@@ -370,6 +370,7 @@ where
                     link.send_message(Msg::Reconnect);
                 }));
 
+                self.emit_state_change(State::Closed);
                 return Err(error).context(Message::OpeningSocket);
             }
         };
@@ -396,6 +397,22 @@ fn detach(ws: &WebSocket) {
     ws.set_onclose(None);
     ws.set_onmessage(None);
     ws.set_onerror(None);
+}
+
+/// The kind of an event, for logging it without what it carries.
+fn event_kind(event: &api::ClientEvent<'_>) -> &'static str {
+    match event {
+        api::ClientEvent::Broadcast(broadcast) => match &broadcast.kind {
+            api::BroadcastKind::SendClipboardData(..) => "send-clipboard-data",
+            api::BroadcastKind::LogBackFill(..) => "log-back-fill",
+            api::BroadcastKind::LogEntry(..) => "log-entry",
+            api::BroadcastKind::TaskProgress(..) => "task-progress",
+            api::BroadcastKind::TaskCompleted(..) => "task-completed",
+            api::BroadcastKind::TaskList(..) => "task-list",
+            api::BroadcastKind::Refresh => "refresh",
+        },
+        api::ClientEvent::ClientResponse(..) => "client-response",
+    }
 }
 
 fn now() -> Option<f64> {
@@ -461,6 +478,8 @@ struct Pending {
 /// The state of the connection.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum State {
+    /// The first attempt to connect has not succeeded or failed yet.
+    Connecting,
     /// The connection is open.
     Open,
     /// The connection is closed.
@@ -469,6 +488,7 @@ pub(crate) enum State {
 
 struct Shared {
     serial: Cell<u32>,
+    state: Cell<State>,
     onmessage: Callback<(api::OwnedClientRequestEnvelope, Vec<u8>)>,
     requests: RefCell<Slab<Pending>>,
     broadcasts: RefCell<Slab<Callback<api::OwnedBroadcastKind>>>,
@@ -481,6 +501,14 @@ pub(crate) struct Handle {
 }
 
 impl Shared {
+    /// Whether the request at `index` is still waited for.
+    fn is_pending(&self, index: usize, serial: u32) -> bool {
+        self.requests
+            .borrow()
+            .get(index)
+            .is_some_and(|pending| pending.serial == serial)
+    }
+
     /// Fail the request at `index` with `error`, unless it has since been
     /// dropped or its slot reused by another request.
     fn fail(&self, index: usize, serial: u32, error: Error) {
@@ -525,7 +553,12 @@ impl Handle {
                     }
                 };
 
-                match musli::storage::from_slice(&body[at..]).context(Message::DecodingResponse) {
+                let Some(body) = body.get(at..) else {
+                    callback.emit(Err(Error::from(Message::DecodingResponse)));
+                    return;
+                };
+
+                match musli::storage::from_slice(body).context(Message::DecodingResponse) {
                     Ok(payload) => {
                         callback.emit(Ok(payload));
                     }
@@ -537,6 +570,7 @@ impl Handle {
         };
 
         let index = requests.insert(pending);
+        drop(requests);
 
         self.shared.onmessage.emit((
             api::OwnedClientRequestEnvelope {
@@ -566,6 +600,11 @@ impl Handle {
         }
     }
 
+    /// The current state of the connection.
+    pub(crate) fn state(&self) -> State {
+        self.shared.state.get()
+    }
+
     /// Listen for state changes.
     pub(crate) fn state_changes<C>(&self, ctx: &Context<C>) -> StateListener
     where
@@ -586,5 +625,37 @@ impl PartialEq for Handle {
     #[inline]
     fn eq(&self, _: &Self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_request_is_not_pending() {
+        let shared = Rc::new(Shared {
+            serial: Cell::new(0),
+            state: Cell::new(State::Connecting),
+            onmessage: Callback::noop(),
+            requests: RefCell::new(Slab::new()),
+            broadcasts: RefCell::new(Slab::new()),
+            state_changes: RefCell::new(Slab::new()),
+        });
+
+        let handle = Handle {
+            shared: shared.clone(),
+        };
+
+        let first = handle.request(api::GetConfig, Callback::noop());
+        assert!(shared.is_pending(0, 0));
+
+        drop(first);
+        assert!(!shared.is_pending(0, 0));
+
+        // The next request reuses the slot of the dropped one.
+        let _second = handle.request(api::GetConfig, Callback::noop());
+        assert!(!shared.is_pending(0, 0));
+        assert!(shared.is_pending(0, 1));
     }
 }

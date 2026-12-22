@@ -14,7 +14,6 @@ pub(crate) const RESET: &str = "reset";
 pub(crate) const DATA: &str = "data";
 pub(crate) const HELP: &str = "help";
 pub(crate) const SAVE: &str = "save";
-pub(crate) const MODE: &str = "mode";
 
 fn svg(paths: Html) -> Html {
     html! {
@@ -70,10 +69,6 @@ pub(crate) fn set() -> sockel::IconSet {
         .with_named(
             SAVE,
             svg(html! { <><path d="M3 2.5h8l2.5 2.5v8.5h-11v-11z" /><path d="M5 2.5v3h5v-3M5 13.5v-4h6v4" /></> }),
-        )
-        .with_named(
-            MODE,
-            svg(html! { <><path d="M2.5 4h11M2.5 8h11M2.5 12h11" /><circle cx="5" cy="4" r="1.2" fill="currentColor" /><circle cx="10.5" cy="8" r="1.2" fill="currentColor" /><circle cx="7" cy="12" r="1.2" fill="currentColor" /></> }),
         )
 }
 

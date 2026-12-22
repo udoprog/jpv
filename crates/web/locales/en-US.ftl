@@ -117,6 +117,8 @@ missing-dictionaries = Dictionaries missing:
 fix-in-settings = Fix in Settings
 ocr-missing = OCR support is enabled but not installed
 disable-ocr = Disable
+disconnected = Not connected to the service. What is shown may be out of date until it is back.
+search-failed = The search failed: { $error }
 
 # An entry.
 entry-other-kana = Other kana

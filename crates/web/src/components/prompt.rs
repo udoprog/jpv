@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
+use web_sys::js_sys::JSON;
 use web_sys::window;
 use web_sys::MessageEvent;
 use yew::prelude::*;
@@ -37,6 +38,9 @@ use sockel::Gap;
 use super::{comma, icons, seq, spacing};
 
 const DEFAULT_LIMIT: usize = 100;
+
+/// The most log lines kept.
+const LOG_LIMIT: usize = 1000;
 
 // How a history update is performed
 pub(crate) enum History {
@@ -61,6 +65,8 @@ pub(crate) enum Msg {
     /// A search's results and the gloss language they were asked in.
     SearchResponse(api::OwnedSearchResponse, &'static str),
     AnalyzeResponse(api::OwnedAnalyzeResponse),
+    /// A search or the analysis before it failed.
+    SearchFailed(Error),
     MoreEntries,
     MoreCharacters,
     ContentMessage(ContentMessage),
@@ -70,6 +76,7 @@ pub(crate) enum Msg {
     Phrases(Phrases),
     GlossLang(GlossLang),
     CancelTask(String),
+    CancelFailed(String, Error),
     DismissCancelled(String),
 }
 
@@ -104,17 +111,18 @@ pub(crate) struct Prompt {
     characters: Vec<kanjidic2::OwnedCharacter>,
     limit_characters: usize,
     pending_search: ws::Request,
+    search_error: Option<Error>,
     log: Vec<api::OwnedLogEntry>,
     tasks: BTreeMap<String, api::OwnedTaskProgress>,
-    cancelling: BTreeSet<String>,
+    /// Tasks a cancel has been asked for, with the request asking for it.
+    cancelling: BTreeMap<String, ws::Request>,
     cancelled: Vec<api::OwnedTaskCompleted>,
-    cancel_requests: Vec<ws::Request>,
     analysis: Rc<[String]>,
     ocr: bool,
     missing: BTreeSet<String>,
     missing_ocr: Option<api::MissingOcr>,
     get_config: Option<ws::Request>,
-    is_open: bool,
+    connection: ws::State,
     l10n: PhrasesContext,
     gloss: &'static str,
     _gloss_handle: Option<ContextHandle<GlossLang>>,
@@ -138,7 +146,7 @@ impl Component for Prompt {
             let link = ctx.link().clone();
 
             Box::new(move |value: MessageEvent| {
-                if let Ok(message) = value.data().into_serde::<ContentMessage>() {
+                if let Some(message) = decode_content_message(&value.data()) {
                     link.send_message(Msg::ContentMessage(message))
                 }
             }) as Box<dyn FnMut(MessageEvent)>
@@ -171,17 +179,17 @@ impl Component for Prompt {
             characters: Vec::default(),
             limit_characters: DEFAULT_LIMIT,
             pending_search: ws::Request::empty(),
+            search_error: None,
             log: Vec::new(),
             tasks: BTreeMap::new(),
-            cancelling: BTreeSet::new(),
+            cancelling: BTreeMap::new(),
             cancelled: Vec::new(),
-            cancel_requests: Vec::new(),
             analysis: Rc::from([]),
             ocr: false,
             missing: BTreeSet::new(),
             missing_ocr: None,
             get_config: None,
-            is_open: false,
+            connection: ctx.props().ws.state(),
             l10n: PhrasesContext::new(ctx.link(), ctx.link().callback(Msg::Phrases)),
             gloss,
             _gloss_handle: gloss_handle,
@@ -248,6 +256,11 @@ impl Component for Prompt {
                 self.analysis = response.data.into_iter().map(|d| d.string).collect();
                 self.search(ctx);
                 false
+            }
+            Msg::SearchFailed(error) => {
+                log::error!("{error:#}");
+                self.search_error = Some(error);
+                true
             }
             Msg::Mode(mode) => {
                 self.query.mode = mode;
@@ -388,7 +401,7 @@ impl Component for Prompt {
             }
             Msg::ContentMessage(message) => {
                 match message {
-                    ContentMessage::Ping(payload) if self.is_open => {
+                    ContentMessage::Ping(payload) if self.connection == ws::State::Open => {
                         if let Err(error) = post_parent_message(&ContentMessage::Pong(payload)) {
                             log::warn!("Failed to post message: {error:#}");
                         }
@@ -422,10 +435,12 @@ impl Component for Prompt {
                         }
                     }
                     api::OwnedBroadcastKind::LogBackFill(log) => {
-                        self.log.extend(log.log);
+                        self.log = log.log;
+                        truncate_log(&mut self.log);
                     }
                     api::OwnedBroadcastKind::LogEntry(entry) => {
                         self.log.push(entry);
+                        truncate_log(&mut self.log);
                     }
                     api::OwnedBroadcastKind::TaskProgress(task) => {
                         self.cancelled.retain(|c| c.id != task.id);
@@ -437,7 +452,7 @@ impl Component for Prompt {
                             .into_iter()
                             .map(|task| (task.id.clone(), task))
                             .collect();
-                        self.cancelling.retain(|id| self.tasks.contains_key(id));
+                        self.cancelling.retain(|id, _| self.tasks.contains_key(id));
                     }
                     api::OwnedBroadcastKind::TaskCompleted(task) => {
                         self.tasks.remove(&task.id);
@@ -446,10 +461,6 @@ impl Component for Prompt {
                         if task.cancelled {
                             self.cancelled.retain(|c| c.id != task.id);
                             self.cancelled.push(task);
-                        }
-
-                        if self.cancelling.is_empty() {
-                            self.cancel_requests.clear();
                         }
                     }
                     api::OwnedBroadcastKind::Refresh => {
@@ -461,7 +472,15 @@ impl Component for Prompt {
                 true
             }
             Msg::StateChange(state) => {
-                self.is_open = matches!(state, ws::State::Open);
+                self.connection = state;
+
+                // What was asked over the lost connection is not answered, and
+                // the service may come back with another config. These are kept
+                // until the connection is open again.
+                if state == ws::State::Closed {
+                    self.get_config(ctx);
+                    self.reload(ctx);
+                }
 
                 if let Err(error) = self.post_update() {
                     log::warn!("Failed to post update: {error:#}")
@@ -475,19 +494,28 @@ impl Component for Prompt {
             }
             Msg::Phrases(phrases) => self.l10n.set(phrases),
             Msg::CancelTask(id) => {
-                if !self.cancelling.insert(id.clone()) {
+                if self.cancelling.contains_key(&id) {
                     return false;
                 }
 
                 let request = ctx.props().ws.request(
                     api::CancelTaskRequest { id: id.clone() },
-                    ctx.link().batch_callback(move |result| match result {
-                        Ok(api::Empty) => None,
-                        Err(error) => Some(Msg::Error(error)),
+                    ctx.link().batch_callback({
+                        let id = id.clone();
+
+                        move |result| match result {
+                            Ok(api::Empty) => None,
+                            Err(error) => Some(Msg::CancelFailed(id.clone(), error)),
+                        }
                     }),
                 );
 
-                self.cancel_requests.push(request);
+                self.cancelling.insert(id, request);
+                true
+            }
+            Msg::CancelFailed(id, error) => {
+                log::error!("{error:#}");
+                self.cancelling.remove(&id);
                 true
             }
             Msg::DismissCancelled(id) => {
@@ -652,11 +680,25 @@ impl Component for Prompt {
         let tasks = html! {
             <c::Tasks
                 tasks={self.tasks.values().cloned().collect::<Vec<_>>()}
-                cancelling={self.cancelling.clone()}
+                cancelling={self.cancelling.keys().cloned().collect::<BTreeSet<_>>()}
                 cancelled={self.cancelled.clone()}
                 embed={self.query.embed}
                 oncancel={ctx.link().callback(Msg::CancelTask)}
                 ondismiss={ctx.link().callback(Msg::DismissCancelled)} />
+        };
+
+        let problem = if self.connection == ws::State::Closed {
+            Some(html! {
+                <sockel::Notice tone={sockel::Tone::Warning}>{l10n.text("disconnected")}</sockel::Notice>
+            })
+        } else {
+            self.search_error.as_ref().map(|error| {
+                html! {
+                    <sockel::Notice tone={sockel::Tone::Danger}>
+                        {l10n.msg("search-failed", &args!(error = error.describe(l10n)))}
+                    </sockel::Notice>
+                }
+            })
         };
 
         let missing = (self.query.tab != Tab::Settings && !self.missing.is_empty()).then(|| {
@@ -915,6 +957,7 @@ impl Component for Prompt {
 
                     let head = html! {
                         <sockel::Stack gap={Gap::Loose} class={class::INSET}>
+                            {problem}
                             {missing}
                             {missing_ocr}
                             {tasks}
@@ -941,6 +984,7 @@ impl Component for Prompt {
         html! {
             <sockel::AppShell start={window_start} end={window_end}>
                 <sockel::Stack gap={Gap::Loose} {class}>
+                    {problem}
                     {missing}
                     {missing_ocr}
                     {tasks}
@@ -954,7 +998,7 @@ impl Component for Prompt {
 
 impl Prompt {
     fn post_update(&self) -> Result<(), Error> {
-        let message = if self.is_open {
+        let message = if self.connection == ws::State::Open {
             ContentMessage::Open
         } else {
             ContentMessage::Closed
@@ -1140,6 +1184,7 @@ impl Prompt {
 
         let gloss = self.gloss;
 
+        self.search_error = None;
         self.pending_search = ctx.props().ws.request(
             api::SearchRequest {
                 q: text,
@@ -1147,7 +1192,7 @@ impl Prompt {
             },
             ctx.link().callback(move |result| match result {
                 Ok(response) => Msg::SearchResponse(response, gloss),
-                Err(error) => Msg::Error(error),
+                Err(error) => Msg::SearchFailed(error),
             }),
         );
     }
@@ -1161,6 +1206,7 @@ impl Prompt {
 
         let input = self.query.text.clone();
 
+        self.search_error = None;
         self.pending_search = ctx.props().ws.request(
             api::AnalyzeRequest {
                 q: input,
@@ -1168,7 +1214,7 @@ impl Prompt {
             },
             ctx.link().callback(|result| match result {
                 Ok(response) => Msg::AnalyzeResponse(response),
-                Err(error) => Msg::Error(error),
+                Err(error) => Msg::SearchFailed(error),
             }),
         );
 
@@ -1297,6 +1343,19 @@ pub(crate) enum ContentMessage {
     Ping(PingPayload),
     Pong(PingPayload),
     Update(UpdateMessage),
+}
+
+/// Decode a message posted to the window, or nothing if it is not one of ours.
+/// Anything can be posted, including values JSON can't express.
+fn decode_content_message(data: &JsValue) -> Option<ContentMessage> {
+    let json = JsValue::from(JSON::stringify(data).ok()?).as_string()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Drop the oldest lines over [`LOG_LIMIT`].
+fn truncate_log(log: &mut Vec<api::OwnedLogEntry>) {
+    let excess = log.len().saturating_sub(LOG_LIMIT);
+    log.drain(..excess);
 }
 
 /// Post a message to the parent window (if present) indicating that the app has
