@@ -44,6 +44,7 @@ index-no-update = 更新しない
 
 kanji-radicals = 部首
 kanji-strokes = 画数
+kanji-failed = { $kanji } を表示できませんでした：{ $error }
 
 analyze-cycle = { $index } / { $count }（文字をクリックで切り替え）
 analyze-hint = ヒント：
@@ -96,7 +97,9 @@ tab-count = { $title }（{ $count }）
 tab-kanji-details = 漢字の詳細：{ $kanji }
 tab-settings = 設定
 showing-phrases = { $total } 件中 { $shown } 件の語句を表示
+showing-names = { $total } 件中 { $shown } 件の人名・地名を表示
 showing-characters = { $total } 件中 { $shown } 件の漢字を表示
+narrow-search = 残りを見つけるには検索を絞り込んでください。
 show-more = もっと見る
 mode-default = 変換なし
 mode-default-tip = 入力をそのまま使う

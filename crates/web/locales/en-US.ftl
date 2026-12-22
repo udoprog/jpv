@@ -48,6 +48,7 @@ index-no-update = Do not update
 # Kanji details.
 kanji-radicals = Radicals
 kanji-strokes = Strokes
+kanji-failed = Could not show { $kanji }: { $error }
 
 # The analysis of the query.
 analyze-cycle = { $index } / { $count } (click character to cycle)
@@ -106,7 +107,9 @@ tab-count = { $title } ({ $count })
 tab-kanji-details = Kanji details: { $kanji }
 tab-settings = Settings
 showing-phrases = Showing { $shown } out of { $total } phrases
+showing-names = Showing { $shown } out of { $total } names
 showing-characters = Showing { $shown } out of { $total } characters
+narrow-search = Narrow the search to find the rest.
 show-more = Show more
 mode-default = default
 mode-default-tip = Do not process input at all

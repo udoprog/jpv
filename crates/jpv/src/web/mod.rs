@@ -210,16 +210,14 @@ async fn kanji(
     Path(literal): Path<String>,
     Extension(bg): Extension<Background>,
 ) -> RequestResult<Json<api::OwnedKanjiResponse>> {
-    let Some(kanji) = handle_kanji(&bg, &literal).await? else {
+    let Some(kanji) = handle_kanji(&bg.database(), &literal)? else {
         return Err(RequestError::not_found(Message::MissingKanji(literal)));
     };
 
     Ok(Json(kanji))
 }
 
-async fn handle_kanji(bg: &Background, literal: &str) -> Result<Option<api::OwnedKanjiResponse>> {
-    let db = bg.database();
-
+fn handle_kanji(db: &database::Database, literal: &str) -> Result<Option<api::OwnedKanjiResponse>> {
     let Some(entry) = db
         .literal_to_kanji(literal)
         .with_context(|| Message::LookingUpKanji(literal.to_owned()))?
@@ -229,13 +227,26 @@ async fn handle_kanji(bg: &Background, literal: &str) -> Result<Option<api::Owne
 
     let radicals = db
         .literal_to_radicals(literal)
-        .with_context(|| Message::LookingUpKanji(literal.to_owned()))?;
+        .with_context(|| Message::LookingUpKanji(literal.to_owned()))?
+        .map(|e| e.radicals)
+        .unwrap_or_default();
+
+    let mut radicals_without_entry = Vec::new();
+
+    for &radical in &radicals {
+        let entry = db
+            .literal_to_kanji(radical)
+            .with_context(|| Message::LookingUpKanji(radical.to_owned()))?;
+
+        if entry.is_none() {
+            radicals_without_entry.push(radical.to_owned());
+        }
+    }
 
     Ok(Some(api::OwnedKanjiResponse {
         kanji: lib::to_owned(entry),
-        radicals: radicals
-            .map(|e| lib::to_owned(e.radicals))
-            .unwrap_or_default(),
+        radicals: lib::to_owned(radicals),
+        radicals_without_entry,
     }))
 }
 
@@ -584,5 +595,37 @@ mod tests {
         let one = search("thing1000");
         assert_eq!(one.phrases.len(), 1);
         assert_eq!(one.total_phrases, None);
+    }
+
+    #[test]
+    fn radicals_without_entry_are_named() {
+        let kanjidic = "<kanjidic2>\
+            <character><literal>万</literal></character>\
+            <character><literal>一</literal></character>\
+            </kanjidic2>";
+        // `万 : 一 ノ` in EUC-JP.
+        let kradfile = b"\xcb\xfc : \xb0\xec \xa5\xce\n";
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let indexes = [
+            ("kanjidic2", Input::Kanjidic2(kanjidic)),
+            ("kradfile", Input::Kradfile(kradfile)),
+        ]
+        .map(|(name, input)| {
+            let buf = build(&EmptyReporter, &Token::default(), name, input).unwrap();
+            let path = dir.path().join(name);
+            std::fs::write(&path, buf.as_slice()).unwrap();
+            let data = lib::data::open(&path).unwrap();
+            (data, Location::Path(path.into()))
+        });
+
+        let db = Database::open(indexes, &Config::default()).unwrap();
+
+        let response = super::handle_kanji(&db, "万").unwrap().unwrap();
+        assert_eq!(response.radicals, ["一", "ノ"]);
+        assert_eq!(response.radicals_without_entry, ["ノ"]);
+
+        assert!(super::handle_kanji(&db, "ノ").unwrap().is_none());
     }
 }

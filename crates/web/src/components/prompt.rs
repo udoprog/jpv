@@ -11,7 +11,6 @@ use because::Context as _;
 use gloo_utils::format::JsValueSerdeExt;
 use lib::api;
 use lib::kanjidic2;
-use lib::romaji;
 use lib::Priority;
 use musli::{Decode, Encode};
 use phrasebook::yew023::PhrasesContext;
@@ -30,7 +29,7 @@ use crate::c;
 use crate::class;
 use crate::error::{Error, Message};
 use crate::l10n::{self, GlossLang};
-use crate::query::{Mode, Query, Tab};
+use crate::query::{Input, Mode, Query, Tab};
 use crate::ws;
 
 use sockel::Gap;
@@ -68,6 +67,7 @@ pub(crate) enum Msg {
     /// A search or the analysis before it failed.
     SearchFailed(Error),
     MoreEntries,
+    MoreNames,
     MoreCharacters,
     ContentMessage(ContentMessage),
     Broadcast(api::OwnedBroadcastKind),
@@ -106,9 +106,14 @@ pub(crate) struct Prompt {
     phrases: Vec<api::OwnedSearchPhrase>,
     /// The gloss language `phrases` were searched in.
     phrases_gloss: &'static str,
-    names: Vec<api::OwnedSearchName>,
+    /// How many phrases match, of which `phrases` may be the best.
+    total_phrases: usize,
     limit_entries: usize,
+    names: Vec<api::OwnedSearchName>,
+    total_names: usize,
+    limit_names: usize,
     characters: Vec<kanjidic2::OwnedCharacter>,
+    total_characters: usize,
     limit_characters: usize,
     pending_search: ws::Request,
     search_error: Option<Error>,
@@ -174,9 +179,13 @@ impl Component for Prompt {
             query,
             phrases: Vec::default(),
             phrases_gloss: gloss,
-            names: Vec::default(),
+            total_phrases: 0,
             limit_entries: DEFAULT_LIMIT,
+            names: Vec::default(),
+            total_names: 0,
+            limit_names: DEFAULT_LIMIT,
             characters: Vec::default(),
+            total_characters: 0,
             limit_characters: DEFAULT_LIMIT,
             pending_search: ws::Request::empty(),
             search_error: None,
@@ -247,7 +256,11 @@ impl Component for Prompt {
                 self.phrases.sort_by_key(|a| Reverse(a.key.weight));
                 self.names.sort_by_key(|a| Reverse(a.key.weight));
                 self.characters = response.characters;
+                self.total_phrases = response.total_phrases.unwrap_or(self.phrases.len());
+                self.total_names = response.total_names.unwrap_or(self.names.len());
+                self.total_characters = response.total_characters.unwrap_or(self.characters.len());
                 self.limit_entries = DEFAULT_LIMIT;
+                self.limit_names = DEFAULT_LIMIT;
                 self.limit_characters = DEFAULT_LIMIT;
                 true
             }
@@ -263,28 +276,14 @@ impl Component for Prompt {
                 true
             }
             Msg::Mode(mode) => {
-                self.query.mode = mode;
-
-                let new_query = match self.query.mode {
-                    Mode::Unfiltered => {
-                        process_query(&self.query.text, Input::Complete, romaji::Segment::romanize)
-                    }
-                    Mode::Hiragana => {
-                        process_query(&self.query.text, Input::Complete, romaji::Segment::hiragana)
-                    }
-                    Mode::Katakana => {
-                        process_query(&self.query.text, Input::Complete, romaji::Segment::katakana)
-                    }
-                };
-
-                let history = if new_query != self.query.text {
-                    History::Push
+                if self.query.set_mode(mode) {
+                    self.analysis = Rc::from([]);
+                    self.save_query(ctx, History::Push);
+                    self.search(ctx);
                 } else {
-                    History::Replace
-                };
+                    self.save_query(ctx, History::Replace);
+                }
 
-                self.query.text = new_query;
-                self.save_query(ctx, history);
                 true
             }
             Msg::CaptureClipboard(capture_clipboard) => {
@@ -300,15 +299,7 @@ impl Component for Prompt {
             Msg::Change(input) => {
                 log::trace!("{:?}", input);
 
-                let input = match self.query.mode {
-                    Mode::Unfiltered => input,
-                    Mode::Hiragana => {
-                        process_query(&input, Input::Typing, romaji::Segment::hiragana)
-                    }
-                    Mode::Katakana => {
-                        process_query(&input, Input::Typing, romaji::Segment::katakana)
-                    }
-                };
+                let input = self.query.mode.convert(input, Input::Typing);
 
                 if self.query.text != input {
                     self.query.set(input, None);
@@ -320,15 +311,7 @@ impl Component for Prompt {
                 true
             }
             Msg::ForceChange(input, translation) => {
-                let input = match self.query.mode {
-                    Mode::Unfiltered => input,
-                    Mode::Hiragana => {
-                        process_query(&input, Input::Complete, romaji::Segment::hiragana)
-                    }
-                    Mode::Katakana => {
-                        process_query(&input, Input::Complete, romaji::Segment::katakana)
-                    }
-                };
+                let input = self.query.mode.convert(input, Input::Complete);
 
                 self.query.set(input, translation);
                 self.analysis = Rc::from([]);
@@ -393,6 +376,10 @@ impl Component for Prompt {
             }
             Msg::MoreEntries => {
                 self.limit_entries += DEFAULT_LIMIT;
+                true
+            }
+            Msg::MoreNames => {
+                self.limit_names += DEFAULT_LIMIT;
                 true
             }
             Msg::MoreCharacters => {
@@ -583,18 +570,14 @@ impl Component for Prompt {
                 }
             });
 
-            let more = (self.phrases.len() > self.limit_entries).then(|| {
-                html! {
-                    <sockel::Stack gap={Gap::Tight}>
-                        <div>
-                            {l10n.msg("showing-phrases", &args!(shown = self.limit_entries, total = self.phrases.len()))}
-                        </div>
+            let shown = self.limit_entries.min(self.phrases.len());
 
-                        <sockel::Cluster>
-                            <sockel::Button icon={icons::glyph(sockel::Glyph::ChevronDown)} onclick={ctx.link().callback(|_| Msg::MoreEntries)}>{l10n.text("show-more")}</sockel::Button>
-                        </sockel::Cluster>
-                    </sockel::Stack>
-                }
+            let more = (self.total_phrases > shown).then(|| {
+                let showing =
+                    l10n.msg("showing-phrases", &args!(shown = shown, total = self.total_phrases));
+                let onclick = (self.phrases.len() > shown)
+                    .then(|| ctx.link().callback(|_| Msg::MoreEntries));
+                show_more(l10n, showing, onclick)
             });
 
             let header = (!self.query.embed).then(|| {
@@ -620,7 +603,18 @@ impl Component for Prompt {
             let names = self
                 .names
                 .iter()
+                .take(self.limit_names)
                 .map(|e| html!(<c::Name embed={self.query.embed} entry={e.name.clone()} onclick={onclick.clone()} ontag={ontag.clone()} />));
+
+            let shown = self.limit_names.min(self.names.len());
+
+            let more = (self.total_names > shown).then(|| {
+                let showing =
+                    l10n.msg("showing-names", &args!(shown = shown, total = self.total_names));
+                let onclick =
+                    (self.names.len() > shown).then(|| ctx.link().callback(|_| Msg::MoreNames));
+                show_more(l10n, showing, onclick)
+            });
 
             let header = (!self.query.embed).then(|| html!(<h4>{l10n.text("names")}</h4>));
 
@@ -628,6 +622,7 @@ impl Component for Prompt {
                 <sockel::Stack gap={Gap::Loose}>
                     {header}
                     <sockel::Cluster gap={Gap::Tight}>{for names}</sockel::Cluster>
+                    {for more}
                 </sockel::Stack>
             }
         });
@@ -650,18 +645,16 @@ impl Component for Prompt {
                 }
             });
 
-            let more = (self.characters.len() > self.limit_characters).then(|| {
-                html! {
-                    <sockel::Stack gap={Gap::Tight}>
-                        <div>
-                            {l10n.msg("showing-characters", &args!(shown = self.limit_characters, total = self.characters.len()))}
-                        </div>
+            let shown = self.limit_characters.min(self.characters.len());
 
-                        <sockel::Cluster>
-                            <sockel::Button icon={icons::glyph(sockel::Glyph::ChevronDown)} onclick={ctx.link().callback(|_| Msg::MoreCharacters)}>{l10n.text("show-more")}</sockel::Button>
-                        </sockel::Cluster>
-                    </sockel::Stack>
-                }
+            let more = (self.total_characters > shown).then(|| {
+                let showing = l10n.msg(
+                    "showing-characters",
+                    &args!(shown = shown, total = self.total_characters),
+                );
+                let onclick = (self.characters.len() > shown)
+                    .then(|| ctx.link().callback(|_| Msg::MoreCharacters));
+                show_more(l10n, showing, onclick)
             });
 
             let header = (!self.query.embed).then(|| {
@@ -808,9 +801,9 @@ impl Component for Prompt {
             };
 
             let mut tabs = vec![
-                tab(TAB_PHRASES, &l10n.text("phrases"), self.phrases.len()),
-                tab(TAB_NAMES, &l10n.text("names"), self.names.len()),
-                tab(TAB_KANJI, &l10n.text("kanji"), self.characters.len()),
+                tab(TAB_PHRASES, &l10n.text("phrases"), self.total_phrases),
+                tab(TAB_NAMES, &l10n.text("names"), self.total_names),
+                tab(TAB_KANJI, &l10n.text("kanji"), self.total_characters),
             ];
 
             match &self.query.tab {
@@ -1013,48 +1006,29 @@ const TAB_NAMES: &str = "names";
 const TAB_KANJI: &str = "kanji";
 const TAB_OTHER: &str = "other";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Input {
-    /// More might be typed, so a trailing `n` isn't converted yet.
-    Typing,
-    /// The whole text is known.
-    Complete,
-}
+/// The end of a list which doesn't show every match: what it shows, and a
+/// button for more. Without `onclick` there is no more to show, since the
+/// service only returned the best matches.
+fn show_more(
+    l10n: &Phrases,
+    showing: impl Into<Html>,
+    onclick: Option<Callback<MouseEvent>>,
+) -> Html {
+    let rest = match onclick {
+        Some(onclick) => html! {
+            <sockel::Cluster>
+                <sockel::Button icon={icons::glyph(sockel::Glyph::ChevronDown)} {onclick}>{l10n.text("show-more")}</sockel::Button>
+            </sockel::Cluster>
+        },
+        None => html!(<div>{l10n.text("narrow-search")}</div>),
+    };
 
-fn process_query<'a, F>(input: &'a str, kind: Input, segment: F) -> String
-where
-    F: Copy + FnOnce(&romaji::Segment<'a>) -> &'a str,
-{
-    let query = lib::search::parse(input);
-
-    let mut out = String::new();
-
-    let mut current = 0;
-
-    for range in query.phrase_ranges {
-        if range.start > current {
-            out.push_str(&input[current..range.start]);
-        }
-
-        current = range.end;
-
-        let is_last = range.end >= input.len();
-        let mut segments = romaji::analyze(input.get(range).unwrap_or_default());
-
-        if kind == Input::Complete || !is_last {
-            segments = segments.complete();
-        }
-
-        for s in segments {
-            out.push_str(segment(&s));
-        }
+    html! {
+        <sockel::Stack gap={Gap::Tight}>
+            <div>{showing.into()}</div>
+            {rest}
+        </sockel::Stack>
     }
-
-    if current < input.len() {
-        out.push_str(&input[current..]);
-    }
-
-    out
 }
 
 fn decode_query(location: Option<Location>) -> Query {
@@ -1129,7 +1103,7 @@ fn copyright(l10n: &Phrases) -> Html {
             ),
             (
                 "kradfile",
-                link("http://nihongo.monash.edu/kradinf.html", html!("KRADFILE")),
+                link("https://www.edrdg.org/krad/kradinf.html", html!("KRADFILE")),
             ),
             ("edrdg", link("https://www.edrdg.org", html!("EDRDG"))),
             (
@@ -1231,6 +1205,14 @@ impl Prompt {
         let path = AnyRoute::new(path);
 
         let query = self.query.serialize(false);
+
+        // A frame shares its history with the page it is in, where going back
+        // should leave that page rather than step through lookups.
+        let history = if self.query.embed {
+            History::Replace
+        } else {
+            history
+        };
 
         let result = match history {
             History::Push => navigator.push_with_query_and_state(&path, &query, IsInternal::new()),

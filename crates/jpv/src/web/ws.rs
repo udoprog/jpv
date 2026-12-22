@@ -355,7 +355,8 @@ impl Server {
                 let request: api::GetKanji =
                     musli::storage::decode(reader).context(super::Message::Decoding)?;
 
-                let Some(response) = super::handle_kanji(&self.bg, &request.kanji).await? else {
+                let Some(response) = super::handle_kanji(&self.bg.database(), &request.kanji)?
+                else {
                     return Err(super::Message::NoSuchKanji.into());
                 };
 

@@ -391,6 +391,9 @@ pub struct KanjiResponse<'a> {
     pub kanji: kanjidic2::Character<'a>,
     #[musli(default, skip_encoding_if = Vec::is_empty)]
     pub radicals: Vec<&'a str>,
+    /// Those of `radicals` which can't be looked up as a kanji.
+    #[musli(default, skip_encoding_if = Vec::is_empty)]
+    pub radicals_without_entry: Vec<&'a str>,
 }
 
 #[borrowme::borrowme]

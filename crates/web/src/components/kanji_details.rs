@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use lib::api;
 use phrasebook::yew023::PhrasesContext;
-use phrasebook::Phrases;
+use phrasebook::{args, Phrases};
 use yew::prelude::*;
 
 use crate::c;
@@ -15,7 +15,15 @@ use super::{colon, comma, icons, row, seq, spacing};
 pub(crate) enum Msg {
     GetKanji(Box<api::OwnedKanjiResponse>),
     Error(Error),
+    StateChange(ws::State),
     Phrases(Phrases),
+}
+
+impl From<ws::State> for Msg {
+    #[inline]
+    fn from(state: ws::State) -> Self {
+        Msg::StateChange(state)
+    }
 }
 
 #[derive(Properties, PartialEq)]
@@ -33,9 +41,32 @@ pub(crate) struct Props {
 
 pub(crate) struct KanjiDetails {
     pending: bool,
-    request: ws::Request,
+    _request: ws::Request,
     kanji: Option<api::OwnedKanjiResponse>,
+    /// Why there is no `kanji` to show.
+    error: Option<Error>,
     l10n: PhrasesContext,
+    _state_changes: ws::StateListener,
+}
+
+impl KanjiDetails {
+    fn load(&mut self, ctx: &Context<Self>) {
+        self.pending = true;
+        self.error = None;
+        self._request = request(ctx);
+    }
+}
+
+fn request(ctx: &Context<KanjiDetails>) -> ws::Request {
+    ctx.props().ws.request(
+        api::GetKanji {
+            kanji: ctx.props().kanji.to_string(),
+        },
+        ctx.link().callback(|result| match result {
+            Ok(response) => Msg::GetKanji(Box::new(response)),
+            Err(error) => Msg::Error(error),
+        }),
+    )
 }
 
 impl Component for KanjiDetails {
@@ -43,33 +74,37 @@ impl Component for KanjiDetails {
     type Properties = Props;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let request = ctx.props().ws.request(
-            api::GetKanji {
-                kanji: ctx.props().kanji.to_string(),
-            },
-            ctx.link().callback(|result| match result {
-                Ok(response) => Msg::GetKanji(Box::new(response)),
-                Err(error) => Msg::Error(error),
-            }),
-        );
-
         Self {
-            pending: false,
-            request,
+            pending: true,
+            _request: request(ctx),
             kanji: None,
+            error: None,
             l10n: PhrasesContext::new(ctx.link(), ctx.link().callback(Msg::Phrases)),
+            _state_changes: ctx.props().ws.state_changes(ctx),
         }
     }
 
-    fn update(&mut self, _: &Context<Self>, msg: Self::Message) -> bool {
+    fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::GetKanji(kanji) => {
                 self.pending = false;
                 self.kanji = Some(*kanji);
+                self.error = None;
             }
             Msg::Error(error) => {
                 log::error!("{error:#}");
                 self.pending = false;
+                self.kanji = None;
+                self.error = Some(error);
+            }
+            Msg::StateChange(state) => {
+                // What was asked over the lost connection is not answered.
+                // This is kept until the connection is open again.
+                if state != ws::State::Closed || self.error.is_none() {
+                    return false;
+                }
+
+                self.load(ctx);
             }
             Msg::Phrases(phrases) => {
                 return self.l10n.set(phrases);
@@ -84,18 +119,7 @@ impl Component for KanjiDetails {
             return false;
         }
 
-        self.pending = true;
-
-        self.request = ctx.props().ws.request(
-            api::GetKanji {
-                kanji: ctx.props().kanji.to_string(),
-            },
-            ctx.link().callback(|result| match result {
-                Ok(response) => Msg::GetKanji(Box::new(response)),
-                Err(error) => Msg::Error(error),
-            }),
-        );
-
+        self.load(ctx);
         true
     }
 
@@ -116,11 +140,17 @@ impl Component for KanjiDetails {
         let kanji = self.kanji.as_ref().map(|kanji| {
             let radicals = (!kanji.radicals.is_empty()).then(|| {
                 let radicals = seq(&kanji.radicals, |literal, not_last| {
-                    let onclick = ctx.props().onclick.reform({
-                        let literal = literal.clone();
-                        move |_| literal.clone()
-                    });
-                    html! {<><span class={class::TEXT}><a onclick={onclick.clone()}>{literal.clone()}</a></span>{not_last.then(comma)}</>}
+                    let text = if kanji.radicals_without_entry.contains(literal) {
+                        html!({ literal })
+                    } else {
+                        let onclick = ctx.props().onclick.reform({
+                            let literal = literal.clone();
+                            move |_| literal.clone()
+                        });
+                        html!(<a {onclick}>{literal}</a>)
+                    };
+
+                    html! {<><span class={class::TEXT}>{text}</span>{not_last.then(comma)}</>}
                 });
 
                 row(html! {
@@ -157,9 +187,18 @@ impl Component for KanjiDetails {
             }
         });
 
+        let error = self.error.as_ref().map(|error| {
+            html! {
+                <sockel::Notice tone={sockel::Tone::Danger}>
+                    {phrases.msg("kanji-failed", &args!(kanji = &*ctx.props().kanji, error = error.describe(phrases)))}
+                </sockel::Notice>
+            }
+        });
+
         html! {
             <sockel::Stack gap={sockel::Gap::Loose}>
                 {for heading}
+                {for error}
                 {for kanji}
             </sockel::Stack>
         }
