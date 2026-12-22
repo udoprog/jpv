@@ -1,15 +1,17 @@
 //! Checks that a request comes from the service's own pages.
 //!
 //! Any page the user has open in a browser can send requests to the service,
-//! so requests which change something (the WebSocket and every non-GET
-//! endpoint) are only accepted when:
+//! so they are only accepted when:
 //!
 //! * The `Host` header names the service by a loopback name or an IP address,
 //!   on one of the ports it is served from. A DNS-rebinding page reaches the
-//!   service under its own domain name, which this refuses.
-//! * The `Origin` header, if present, is a page served by the service: a
-//!   loopback name (`localhost` and `127.0.0.1` are interchangeable) or the
-//!   same host as `Host`, on one of the ports it is served from.
+//!   service under its own domain name, which this refuses. The browser lets
+//!   such a page read every response, so this applies to all requests.
+//! * For requests which change something (the WebSocket and every non-GET
+//!   endpoint), the `Origin` header, if present, is a page served by the
+//!   service: a loopback name (`localhost` and `127.0.0.1` are
+//!   interchangeable) or the same host as `Host`, on one of the ports it is
+//!   served from.
 //!
 //! Requests without an `Origin` come from non-browser clients, which aren't
 //! subject to the browser's cross-origin rules to begin with.
@@ -18,11 +20,11 @@ use std::net::IpAddr;
 
 use axum::extract::{Request, State};
 use axum::http::uri::{Authority, Scheme};
-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-/// The origins the service accepts requests which change something from.
+/// The hosts and origins the service accepts requests for and from.
 #[derive(Debug, Clone)]
 pub(super) struct Origins {
     /// Ports the service is served from: the one it listens on and, during
@@ -38,34 +40,26 @@ impl Origins {
         Self { ports }
     }
 
+    /// Whether a request with the given headers is addressed to the service.
+    /// One without a `Host` is, since browsers always send it.
+    fn allows_host(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get(header::HOST)
+            .is_none_or(|host| self.parse_host(host).is_some())
+    }
+
     /// Whether a request with the given headers comes from the service's own
     /// pages, or from a client which isn't a browser.
     pub(super) fn allows(&self, headers: &HeaderMap) -> bool {
-        let origin = headers.get(header::ORIGIN);
-        let host = headers.get(header::HOST);
+        if !self.allows_host(headers) {
+            return false;
+        }
 
-        let host = match host {
-            Some(host) => {
-                let Some(host) = host.to_str().ok().and_then(|h| h.parse::<Authority>().ok())
-                else {
-                    return false;
-                };
-
-                if !is_ip_or_localhost(host.host()) || !self.has_port(host.port_u16().unwrap_or(80))
-                {
-                    return false;
-                }
-
-                Some(host)
-            }
-            None => None,
-        };
-
-        let Some(origin) = origin else {
+        let Some(origin) = headers.get(header::ORIGIN) else {
             return true;
         };
 
-        let Some(host) = host else {
+        let Some(host) = headers.get(header::HOST).and_then(|h| self.parse_host(h)) else {
             return false;
         };
 
@@ -94,13 +88,21 @@ impl Origins {
         known && self.has_port(authority.port_u16().unwrap_or(default_port))
     }
 
+    /// Parse a `Host` header, if it names the service.
+    fn parse_host(&self, host: &HeaderValue) -> Option<Authority> {
+        let host = host.to_str().ok()?.parse::<Authority>().ok()?;
+        let known = is_ip_or_localhost(host.host()) && self.has_port(host.port_u16().unwrap_or(80));
+        known.then_some(host)
+    }
+
     fn has_port(&self, port: u16) -> bool {
         self.ports.contains(&port)
     }
 }
 
-/// Middleware refusing requests which change something, that is any but
-/// `GET`, `HEAD` and `OPTIONS`, unless [`Origins::allows`] them.
+/// Middleware refusing requests addressed to another host, and those which
+/// change something, that is any but `GET`, `HEAD` and `OPTIONS`, unless
+/// [`Origins::allows`] them.
 pub(super) async fn guard(
     State(origins): State<Origins>,
     request: Request,
@@ -111,7 +113,16 @@ pub(super) async fn guard(
         Method::GET | Method::HEAD | Method::OPTIONS
     );
 
-    if !safe && !origins.allows(request.headers()) {
+    let headers = request.headers();
+
+    let allowed = if safe {
+        origins.allows_host(headers)
+    } else {
+        origins.allows(headers)
+    };
+
+    if !allowed {
+        tracing::warn!(method = ?request.method(), path = request.uri().path(), origin = ?headers.get(header::ORIGIN), host = ?headers.get(header::HOST), "Refused foreign request");
         return forbidden();
     }
 

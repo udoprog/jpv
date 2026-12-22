@@ -77,6 +77,8 @@ winres = "0.1.12"
 
 [dev-dependencies]
 anyhow = "1.0.75"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+tokio-tungstenite = "0.29"
 
 [package.metadata.generate-rpm]
 assets = [

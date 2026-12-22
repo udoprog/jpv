@@ -14,6 +14,7 @@ mod json;
 
 use self::json::Json;
 pub(crate) use self::r#impl::{BIND, PORT};
+pub(crate) use self::ws::MODULE as WS_MODULE;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -370,12 +371,22 @@ impl IntoResponse for RequestError {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use axum::body::to_bytes;
     use axum::response::IntoResponse;
     use axum::Extension;
+    use futures_util::{SinkExt, StreamExt};
+    use lib::api::{self, Request};
     use lib::config::Config;
+    use musli::reader::SliceReader;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::tungstenite::Message;
 
     use crate::background::tests::service;
+    use crate::background::Background;
+    use crate::system::SystemEvents;
     use crate::tasks::{TaskName, Tasks};
 
     #[tokio::test]
@@ -402,5 +413,108 @@ mod tests {
 
         let axum::Json(posted) = axum::Json::<Config>::from_bytes(&body).unwrap();
         assert_eq!(posted, config);
+    }
+
+    /// Serve on a free port, returning its address.
+    async fn serve(background: Background) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = super::setup(listener, background, SystemEvents::new()).unwrap();
+        tokio::spawn(async move { server.await.unwrap() });
+        addr
+    }
+
+    /// The status line of the response to a request.
+    async fn status(addr: SocketAddr, method: &str, path: &str, headers: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let request = format!("{method} {path} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8(response).unwrap();
+        response.lines().next().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn host_is_checked_on_every_route() {
+        const OK: &str = "HTTP/1.1 200 OK";
+        const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden";
+
+        let dir = tempfile::tempdir().unwrap();
+        let (background, _state, _receiver) = service(dir.path(), Config::default());
+        let addr = serve(background).await;
+        let port = addr.port();
+
+        for path in ["/api/config", "/api/version", "/api/search?q=a", "/", "/ws"] {
+            for method in ["GET", "HEAD", "OPTIONS"] {
+                let host = format!("Host: evil.example:{port}\r\n");
+                assert_eq!(status(addr, method, path, &host).await, FORBIDDEN);
+            }
+        }
+
+        for host in ["127.0.0.1", "localhost", "[::1]"] {
+            let host = format!("Host: {host}:{port}\r\n");
+            assert_eq!(status(addr, "GET", "/api/config", &host).await, OK);
+
+            // From the browser extension, and the pages it runs in.
+            for origin in ["moz-extension://a", "https://example.com"] {
+                let headers = format!("{host}Origin: {origin}\r\n");
+                assert_eq!(status(addr, "HEAD", "/api/version", &headers).await, OK);
+                assert_eq!(status(addr, "GET", "/api/search?q=a", &headers).await, OK);
+                assert_eq!(
+                    status(addr, "POST", "/api/rebuild", &headers).await,
+                    FORBIDDEN
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_request_keeps_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (background, _state, _receiver) = service(dir.path(), Config::default());
+        let addr = serve(background).await;
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), stream)
+            .await
+            .unwrap();
+
+        for (serial, kind) in [(1, "unknown"), (2, api::GetConfig::KIND)] {
+            let mut message = Vec::new();
+            let request = api::ClientRequestEnvelope {
+                index: 0,
+                serial,
+                kind,
+            };
+            musli::storage::to_writer(&mut message, &request).unwrap();
+
+            if kind == "unknown" {
+                message.extend_from_slice(b"body");
+            } else {
+                musli::storage::to_writer(&mut message, &api::GetConfig).unwrap();
+            }
+
+            socket.send(Message::Binary(message.into())).await.unwrap();
+        }
+
+        let mut responses = Vec::new();
+
+        while responses.len() < 2 {
+            let Message::Binary(message) = socket.next().await.unwrap().unwrap() else {
+                panic!("expected a binary message");
+            };
+
+            let mut reader = SliceReader::new(&message);
+
+            if let api::ClientEvent::ClientResponse(response) =
+                musli::storage::decode(&mut reader).unwrap()
+            {
+                responses.push((response.serial, response.error.map(str::to_owned)));
+            }
+        }
+
+        let unsupported = "Unsupported request kind unknown".to_owned();
+        assert_eq!(responses, [(1, Some(unsupported)), (2, None)]);
     }
 }

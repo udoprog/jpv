@@ -22,6 +22,9 @@ use super::Result;
 use crate::background::{Background, Install};
 use crate::system;
 
+/// The module events about connections are logged from.
+pub(crate) const MODULE: &str = module_path!();
+
 pub(super) async fn entry(
     ws: WebSocketUpgrade,
     Extension(bg): Extension<Background>,
@@ -129,7 +132,8 @@ impl Server {
                             let mut reader = SliceReader::new(&bytes);
                             let (request, result) = self.handle_envelope(&mut reader).await?;
 
-                            if reader.remaining() > 0 {
+                            // A failed request might not have read its body.
+                            if result.is_ok() && reader.remaining() > 0 {
                                 break Some((CLOSE_PROTOCOL_ERROR, "extra data"));
                             }
 

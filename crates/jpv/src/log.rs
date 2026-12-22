@@ -6,10 +6,11 @@ use std::time::{Instant, SystemTime};
 
 use lib::api;
 use parking_lot::Mutex;
-use tracing::Subscriber;
+use tracing::{Level, Subscriber};
 use tracing_subscriber::fmt::format::{PrettyVisitor, Writer};
 
 use crate::system::{self, Event};
+use crate::web;
 
 const LIMIT: usize = 100;
 
@@ -75,6 +76,27 @@ impl Layer {
     }
 }
 
+/// Whether an event is sent to clients as it happens. Others are only part of
+/// the log clients get when they connect.
+///
+/// Sending an event to a client logs more events, both here and in the
+/// libraries doing it. If those were sent as well it would never end.
+fn is_live(module: Option<&str>, level: Level) -> bool {
+    if level <= Level::INFO {
+        return true;
+    }
+
+    let Some(module) = module else {
+        return false;
+    };
+
+    let own = module
+        .strip_prefix(env!("CARGO_CRATE_NAME"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
+
+    own && module != web::WS_MODULE
+}
+
 impl<S> tracing_subscriber::Layer<S> for Layer
 where
     S: Subscriber,
@@ -85,7 +107,7 @@ where
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
         let level = *event.metadata().level();
-        let module = event.metadata().module_path().map(Box::<str>::from);
+        let module = event.metadata().module_path();
 
         let mut text = String::with_capacity(32);
         let mut visitor = PrettyVisitor::new(Writer::new(&mut text), true);
@@ -101,22 +123,29 @@ where
             new_index
         });
 
-        let at = index % self.inner.log.len();
-
         let timestamp = Instant::now();
 
         let timestamp = self.inner.timestamp(timestamp).unwrap_or(u64::MIN);
 
         let entry = api::OwnedLogEntry {
             timestamp,
-            target: module.as_deref().unwrap_or("").to_owned(),
+            target: module.unwrap_or("").to_owned(),
             level: to_level_string(level).to_owned(),
             text,
         };
 
-        self.emit(entry.clone());
+        if is_live(module, level) {
+            self.emit(entry.clone());
+        }
 
-        let mut log = self.inner.log[at].lock();
+        let Some(log) = index
+            .checked_rem(self.inner.log.len())
+            .and_then(|at| self.inner.log.get(at))
+        else {
+            return;
+        };
+
+        let mut log = log.lock();
 
         log.push_back(entry);
 
@@ -147,12 +176,38 @@ impl Capture {
     }
 }
 
-fn to_level_string(level: tracing::Level) -> &'static str {
+fn to_level_string(level: Level) -> &'static str {
     match level {
-        tracing::Level::ERROR => "error",
-        tracing::Level::WARN => "warn",
-        tracing::Level::INFO => "info",
-        tracing::Level::DEBUG => "debug",
-        tracing::Level::TRACE => "trace",
+        Level::ERROR => "error",
+        Level::WARN => "warn",
+        Level::INFO => "info",
+        Level::DEBUG => "debug",
+        Level::TRACE => "trace",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing::Level;
+
+    use super::is_live;
+    use crate::web;
+
+    #[test]
+    fn events_from_sending_are_not_live() {
+        for level in [Level::DEBUG, Level::TRACE] {
+            assert!(!is_live(Some(web::WS_MODULE), level));
+            assert!(!is_live(Some("tungstenite::protocol"), level));
+            assert!(!is_live(Some("jpv_other"), level));
+            // Those of the `log` crate, which tungstenite uses.
+            assert!(!is_live(None, level));
+            assert!(is_live(Some("jpv"), level));
+            assert!(is_live(Some("jpv::background"), level));
+        }
+
+        for level in [Level::ERROR, Level::WARN, Level::INFO] {
+            assert!(is_live(Some(web::WS_MODULE), level));
+            assert!(is_live(None, level));
+        }
     }
 }
