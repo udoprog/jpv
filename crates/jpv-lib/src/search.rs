@@ -1,7 +1,5 @@
 use std::ops::Range;
 
-const NUL: char = '\0';
-
 /// Helper to analyze a search query.
 #[derive(Default)]
 pub struct SearchQuery<'a> {
@@ -25,21 +23,18 @@ impl<'a> SearchParser<'a> {
         Self { input, pos: 0 }
     }
 
-    fn peek(&self) -> char {
-        self.input[self.pos..].chars().next().unwrap_or(NUL)
+    fn peek(&self) -> Option<char> {
+        self.input.get(self.pos..)?.chars().next()
     }
 
-    fn step(&mut self) -> char {
-        let Some(c) = self.input[self.pos..].chars().next() else {
-            return NUL;
-        };
-
-        self.pos += c.len_utf8();
-        c
+    fn step(&mut self) {
+        if let Some(c) = self.peek() {
+            self.pos = self.pos.saturating_add(c.len_utf8());
+        }
     }
 
     fn ws(&mut self) {
-        while self.peek().is_whitespace() {
+        while self.peek().is_some_and(char::is_whitespace) {
             self.step();
         }
     }
@@ -51,11 +46,18 @@ impl<'a> SearchParser<'a> {
 
         let start = self.pos;
 
-        while is_ident(self.peek()) {
+        while self.peek().is_some_and(is_ident) {
             self.step();
         }
 
-        &self.input[start..self.pos]
+        self.input.get(start..self.pos).unwrap_or_default()
+    }
+
+    fn phrase(&self, query: &mut SearchQuery<'a>, range: Range<usize>) {
+        if let Some(phrase) = self.input.get(range.clone()) {
+            query.phrase_ranges.push(range);
+            query.phrases.push(phrase);
+        }
     }
 
     fn parse(&mut self) -> SearchQuery<'a> {
@@ -64,19 +66,19 @@ impl<'a> SearchParser<'a> {
         let mut start = None;
         let mut end = self.pos;
 
-        while self.pos < self.input.len() {
+        while self.peek().is_some() {
             end = self.pos;
 
             self.ws();
 
-            match self.peek() {
-                NUL => {
-                    continue;
-                }
+            let Some(c) = self.peek() else {
+                break;
+            };
+
+            match c {
                 '#' => {
                     if let Some(start) = start.take() {
-                        query.phrase_ranges.push(start..end);
-                        query.phrases.push(&self.input[start..end]);
+                        self.phrase(&mut query, start..end);
                     }
 
                     self.step();
@@ -84,8 +86,7 @@ impl<'a> SearchParser<'a> {
                 }
                 ',' | '、' | '.' | '。' => {
                     if let Some(start) = start.take() {
-                        query.phrase_ranges.push(start..end);
-                        query.phrases.push(&self.input[start..end]);
+                        self.phrase(&mut query, start..end);
                     }
 
                     self.step();
@@ -102,8 +103,7 @@ impl<'a> SearchParser<'a> {
         }
 
         if let Some(start) = start.take() {
-            query.phrase_ranges.push(start..end);
-            query.phrases.push(&self.input[start..end]);
+            self.phrase(&mut query, start..end);
         }
 
         query
@@ -122,4 +122,24 @@ fn test_parse() {
     assert_eq!(query.phrases[0], "hello world");
     assert_eq!(query.phrases[1], "first tail phrase*");
     assert_eq!(query.phrases[2], "second tail phrase");
+}
+
+#[test]
+fn test_parse_nul() {
+    let query = parse("\0");
+    assert_eq!(query.phrases, ["\0"]);
+    assert_eq!(query.phrase_ranges, vec![0..1]);
+
+    let query = parse("a\0b");
+    assert_eq!(query.phrases, ["a\0b"]);
+    assert_eq!(query.phrase_ranges, vec![0..3]);
+
+    let query = parse("hello world\0");
+    assert_eq!(query.phrases, ["hello world\0"]);
+    assert_eq!(query.phrase_ranges, vec![0..12]);
+
+    let query = parse("#v5s\0");
+    assert_eq!(query.entities, ["v5s"]);
+    assert_eq!(query.phrases, ["\0"]);
+    assert_eq!(query.phrase_ranges, vec![4..5]);
 }

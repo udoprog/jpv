@@ -18,33 +18,25 @@ pub(super) struct AnalyzeGlossary<'a> {
     o: usize,
 }
 
-const NUL: char = '\u{0000}';
-
 impl AnalyzeGlossary<'_> {
-    fn c(&self) -> char {
-        let Some(c) = self.input[self.o..].chars().next() else {
-            return NUL;
-        };
-
-        c
+    fn c(&self) -> Option<char> {
+        self.input.get(self.o..)?.chars().next()
     }
 
     fn step(&mut self) {
-        let c = self.c();
-
-        if !matches!(c, NUL) {
-            self.o += c.len_utf8();
+        if let Some(c) = self.c() {
+            self.o = self.o.saturating_add(c.len_utf8());
         }
     }
 
     fn space(&mut self) {
-        while matches!(self.c(), ' ') {
+        while matches!(self.c(), Some(' ')) {
             self.step();
         }
     }
 
     fn until_term(&mut self) {
-        while !matches!(self.c(), ' ' | ')' | ',' | NUL) {
+        while !matches!(self.c(), None | Some(' ' | ')' | ',')) {
             self.step();
         }
     }
@@ -57,11 +49,7 @@ impl<'a> Iterator for AnalyzeGlossary<'a> {
         loop {
             self.space();
 
-            if self.o == self.input.len() {
-                return None;
-            }
-
-            match self.c() {
+            match self.c()? {
                 ',' => {
                     self.step();
 
@@ -78,12 +66,12 @@ impl<'a> Iterator for AnalyzeGlossary<'a> {
                     self.step();
                     self.parens.pop();
                     let start = self.parens.last().copied().unwrap_or(self.base);
-                    return Some(&self.input[start..self.o]);
+                    return self.input.get(start..self.o);
                 }
                 _ => {
                     self.until_term();
                     let start = self.parens.last().copied().unwrap_or(self.base);
-                    return Some(&self.input[start..self.o]);
+                    return self.input.get(start..self.o);
                 }
             }
         }
@@ -111,5 +99,15 @@ mod tests {
                 "to look (something (very) cool) sometimes"
             ]
         );
+    }
+
+    #[test]
+    fn test_nul() {
+        // Bounded, so that an iterator which never ends fails the test.
+        let terms = |input| analyze(input).take(8).collect::<Vec<_>>();
+
+        assert_eq!(terms("\0"), ["\0"]);
+        assert_eq!(terms("a\0b"), ["a\0b"]);
+        assert_eq!(terms("to read\0"), ["to", "to read\0"]);
     }
 }
