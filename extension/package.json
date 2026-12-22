@@ -2,13 +2,15 @@
   "version": "0.0.4",
   "scripts": {
     "build": "rollup -c",
-    "watch": "rollup -c -w"
+    "watch": "rollup -c -w",
+    "test": "node --test tests/*.test.ts"
   },
   "type": "module",
   "devDependencies": {
     "@rollup/plugin-typescript": "^12.4.0",
     "@types/chrome": "^0.2.9",
     "@types/firefox-webext-browser": "^143.0.1",
+    "jsdom": "^31.3.0",
     "rollup": "^5.2.0",
     "tslib": "^2.9.1",
     "typescript": "^6.0.3"

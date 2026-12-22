@@ -1,5 +1,5 @@
 import { Point, rectContainsAny } from './utils.js';
-import { Boundaries, Bound } from './boundaries.js';
+import { Position, findText, getBoundingElement } from './text.js';
 import { Pinger } from './pinger.js';
 import { Settings, DomainSettings } from '../lib/lib.js';
 import * as lib from '../lib/lib.js';
@@ -226,7 +226,7 @@ class Globals {
             return;
         }
 
-        let element = getBoundingElement(this.lastElement);
+        let element = getBoundingElement(this.lastElement) as HTMLElement | null;
 
         if (!element) {
             return;
@@ -237,17 +237,16 @@ class Globals {
 
         let rect = textRange.getBoundingClientRect();
 
-        let { found, pointOver } = adjustRangeToBoundaries(textRange, this.lastPoint);
+        let found = findText(element, isOver(this.lastPoint));
 
-        if (!found) {
+        if (found === null) {
             return;
         }
 
-        let text = textRange.toString().trim();
+        let { text, pointOver, start, end } = found;
 
-        if (text === '') {
-            return;
-        }
+        textRange.setStart(start.node, start.offset);
+        textRange.setEnd(end.node, end.offset);
 
         this.setCursor(element);
 
@@ -543,157 +542,15 @@ interface UpdateMessage {
     analyze_at_char?: number;
 }
 
-function isValidStart(el: Element): boolean {
-    return el.localName !== 'body';
-}
-
-function isInlineElement(el: Node | null): boolean {
-    if (el instanceof Element) {
-        let style = window.getComputedStyle(el as Element);
-        return style.display === 'inline' || style.display === 'inline-block';
-    } else {
-        return false;
-    }
-}
-
 /**
- * @returns {Element | null} The bounding element or null if it contains no text.
+ * Test where the given point is by the area that text covers on screen.
  */
-function getBoundingElement(el: HTMLElement): HTMLElement | null {
-    if (!el.textContent) {
-        return null;
-    }
+function isOver(point: Point) {
+    let range = document.createRange();
 
-    let current = el;
-
-    if (!isValidStart(current)) {
-        return null;
-    }
-
-    if (isInlineElement(current)) {
-        while (isInlineElement(current.parentNode)) {
-            current = current.parentNode as HTMLElement;
-        }
-
-        if (current.parentNode) {
-            current = current.parentNode as HTMLElement;
-        }
-    }
-
-    return current;
-}
-
-interface AdjustResult {
-    found: boolean;
-    pointOver: number | null;
-}
-
-/**
- * Narrows the specified range until it fits a natural word boundary.
- *
- * This is a fairly tricky operation to perform over a DOM, because it contains
- * a bunch of mixed elements, and ranges operate over them.
- *
- * We start by narrowing the range from the right, we have to scan for the last
- * referenced text node, check if it contains a natural paragraph boundary (the
- * various forms of dots, exclamations, ...).
- *
- * Then we repeat the operation from the left.
- *
- * @param {Range} range The range to narrow, until it fits a natural text
- * boundary which is pointed to by the cursor.
- */
-function adjustRangeToBoundaries(range: Range, point: Point): AdjustResult {
-    let { bounds, pointOver } = walk(range, point);
-    let lastCount = 0;
-
-    if (bounds.length === 0) {
-        return { found: true, pointOver };
-    }
-
-    let current = range.cloneRange();
-
-    if (!rectContainsAny(current.getClientRects(), point)) {
-        return { found: false, pointOver };
-    }
-
-    let start = 0;
-    let end = bounds.length - 1;
-
-    while (start <= end) {
-        let { node, index, count } = bounds[start];
-        current.setStart(node, index);
-
-        if (!rectContainsAny(current.getClientRects(), point)) {
-            break;
-        }
-
-        range.setStart(node, index);
-        lastCount = count;
-        start += 1;
-    }
-
-    current.setStart(range.startContainer, range.startOffset);
-
-    while (start <= end) {
-        let { node, index } = bounds[end];
-        current.setEnd(node, index);
-
-        if (!rectContainsAny(current.getClientRects(), point)) {
-            break;
-        }
-
-        range.setEnd(node, index);
-        end -= 1;
-    }
-
-    if (pointOver !== null) {
-        return { found: true, pointOver: pointOver - lastCount };
-    } else {
-        return { found: true, pointOver: null };
-    }
-}
-
-interface WalkResult {
-    bounds: Bound[],
-    pointOver: number | null,
-}
-
-/**
- * @param {Range} original Original range to scan.
- * @param {Factory}
- * @returns {Range} The walked range range, or null if no valid range was found.
- */
-function walk(range: Range, point: Point): WalkResult {
-    let node: Node | null = range.startContainer;
-    let boundaries = new Boundaries();
-
-    outer:
-    while (node) {
-        if (node.nodeType === Node.TEXT_NODE) {
-            boundaries.populate(node, point);
-        } else {
-            if (node.firstChild !== null) {
-                node = node.firstChild;
-                continue;
-            }
-
-            if (node.nextSibling !== null) {
-                node = node.nextSibling;
-                continue;
-            }
-        }
-
-        if (node === range.endContainer || node.parentNode === range.endContainer) {
-            break;
-        }
-
-        if (!node.parentNode) {
-            break;
-        }
-
-        node = node.parentNode.nextSibling;
-    }
-
-    return { bounds: boundaries.build(), pointOver: boundaries.getPointOver() };
+    return (start: Position, end: Position) => {
+        range.setStart(start.node, start.offset);
+        range.setEnd(end.node, end.offset);
+        return rectContainsAny(range.getClientRects(), point);
+    };
 }

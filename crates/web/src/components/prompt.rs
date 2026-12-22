@@ -402,7 +402,7 @@ impl Component for Prompt {
 
                         self.analysis = Rc::from([]);
                         self.save_query(ctx, History::Push);
-                        self.analyze(ctx);
+                        self.reload(ctx);
                     }
                     _ => {}
                 }

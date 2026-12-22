@@ -35,3 +35,9 @@ Or have them rebuilt as they change:
 ```
 npm run watch
 ```
+
+To run the tests:
+
+```
+npm test
+```
