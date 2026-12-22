@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::str::{self, Utf8Error};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -17,9 +17,10 @@ use lib::{api, data, Dirs};
 use tempfile::{NamedTempFile, PersistError};
 use tokio::fs;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinError;
 
+use crate::clipboard::{self, Content, Prepared};
 use crate::reporter::EventsReporter;
 use crate::system::{self, SystemEvents};
 use crate::tasks::{CompletedTask, TaskCompletion, TaskName, Tasks};
@@ -177,8 +178,10 @@ pub(crate) enum BackgroundEvent {
 
 struct Shared {
     dirs: Dirs,
-    tesseract: Option<Mutex<tesseract::Tesseract>>,
+    tesseract: Option<StdMutex<tesseract::Tesseract>>,
     ocr: AtomicBool,
+    /// Counts clipboards, to tell whether one has been replaced.
+    clipboard: AtomicU64,
     /// Whether the clipboard is captured.
     capture_clipboard: watch::Sender<bool>,
 }
@@ -203,7 +206,7 @@ impl Background {
         tesseract: Option<tesseract::Tesseract>,
         log: crate::log::Capture,
     ) -> (Self, State) {
-        let tesseract = tesseract.map(Mutex::new);
+        let tesseract = tesseract.map(StdMutex::new);
 
         let ocr = AtomicBool::new(config.ocr);
         let capture_clipboard = watch::Sender::new(config.capture_clipboard);
@@ -214,6 +217,7 @@ impl Background {
                 dirs,
                 tesseract,
                 ocr,
+                clipboard: AtomicU64::new(0),
                 capture_clipboard,
             }),
             channel,
@@ -227,12 +231,73 @@ impl Background {
     }
 
     /// Get tesseract API handle.
-    pub(crate) fn tesseract(&self) -> Option<&Mutex<tesseract::Tesseract>> {
+    pub(crate) fn tesseract(&self) -> Option<&StdMutex<tesseract::Tesseract>> {
         if !self.shared.ocr.load(Ordering::SeqCst) {
             return None;
         }
 
         self.shared.tesseract.as_ref()
+    }
+
+    /// Broadcast the content of a clipboard.
+    ///
+    /// Text in images is recognized in the background, and is dropped if the
+    /// clipboard is replaced in the meantime.
+    #[cfg_attr(
+        not(any(
+            windows,
+            all(unix, feature = "dbus"),
+            all(target_os = "linux", feature = "wayland")
+        )),
+        allow(dead_code)
+    )]
+    pub(crate) fn send_clipboard(&self, content: Content) {
+        let id = self
+            .shared
+            .clipboard
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+
+        let image = match clipboard::prepare(content) {
+            Prepared::Ready(clipboard) => {
+                self.system_events.send(system::Event::Clipboard(clipboard));
+                return;
+            }
+            Prepared::Image(image) => image,
+            Prepared::Unsupported => return,
+        };
+
+        if self.tesseract().is_none() {
+            return;
+        }
+
+        let this = self.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let is_current = || this.shared.clipboard.load(Ordering::SeqCst) == id;
+
+            let Some(tesseract) = this.tesseract() else {
+                return;
+            };
+
+            // Held while decoding, so that images which are replaced while
+            // waiting are never decoded.
+            let mut tesseract = tesseract.lock().unwrap_or_else(PoisonError::into_inner);
+
+            if !is_current() {
+                return;
+            }
+
+            let clipboard = clipboard::recognize(image, |data, width, height, bytes_per_pixel| {
+                tesseract
+                    .image_to_text(data, width, height, bytes_per_pixel)
+                    .map(|text| text.to_owned())
+            });
+
+            if let Some(clipboard) = clipboard.filter(|_| is_current()) {
+                this.system_events.send(system::Event::Clipboard(clipboard));
+            }
+        });
     }
 
     /// Get the current log backfill.

@@ -157,22 +157,18 @@ pub(crate) async fn run(
     );
 
     let mut windows = match &mut windows {
-        Some(windows) => {
-            Fuse::new(windows.start(local_port, shutdown.notified(), &system_events, &background))
-        }
+        Some(windows) => Fuse::new(windows.start(local_port, shutdown.notified(), &background)),
         None => Fuse::empty(),
     };
 
     let mut dbus = match &mut dbus {
-        Some(dbus) => {
-            Fuse::new(dbus.start(local_port, shutdown.notified(), &system_events, &background))
-        }
+        Some(dbus) => Fuse::new(dbus.start(local_port, shutdown.notified(), &background)),
         None => Fuse::empty(),
     };
 
     let mut clipboard = pin!(Fuse::new(clipboard::run(
         background.watch_capture_clipboard(),
-        system_events.clone(),
+        background.clone(),
     )));
 
     let mut server = pin!(

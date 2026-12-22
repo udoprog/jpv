@@ -27,7 +27,7 @@ pub(crate) async fn run(args: &SendClipboardArgs) -> Result<()> {
                 secondary: args.secondary.clone(),
             };
 
-            let data = musli::storage::to_vec(&json).context(Message::EncodingClipboard)?;
+            let data = serde_json::to_vec(&json).context(Message::EncodingClipboard)?;
             crate::dbus::send_clipboard(args.ty.as_deref(), &data)
                 .await
                 .context(Message::SendingClipboard)?;

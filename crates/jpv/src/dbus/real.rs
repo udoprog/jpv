@@ -11,9 +11,10 @@ use tokio_dbus::{
 };
 
 use crate::background::Background;
+use crate::clipboard::Content;
 use crate::command::service::ServiceArgs;
 use crate::open_uri;
-use crate::system::{Event, SendClipboardData, Setup, Start, StartError, SystemEvents};
+use crate::system::{Setup, Start, StartError};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -208,16 +209,11 @@ impl Start for DbusStart {
         &'a mut self,
         port: u16,
         shutdown: Notified<'a>,
-        system_events: &'a SystemEvents,
         background: &'a Background,
     ) -> Pin<Box<dyn Future<Output = Result<(), StartError>> + 'a>> {
         Box::pin(async move {
             let mut shutdown = pin!(Fuse::new(shutdown));
-            let mut state = State {
-                port,
-                system_events,
-                background,
-            };
+            let mut state = State { port, background };
 
             loop {
                 tokio::select! {
@@ -274,7 +270,6 @@ impl Start for DbusStart {
 
 struct State<'a> {
     port: u16,
-    system_events: &'a SystemEvents,
     background: &'a Background,
 }
 
@@ -319,12 +314,10 @@ fn handle_method_call<'a>(
 
                 tracing::trace!(?mimetype, len = data.len());
 
-                state
-                    .system_events
-                    .send(Event::SendClipboardData(SendClipboardData {
-                        mimetype: mimetype.to_owned(),
-                        data: data.to_vec(),
-                    }));
+                state.background.send_clipboard(Content::Data {
+                    mimetype: mimetype.to_owned(),
+                    data: data.to_vec(),
+                });
 
                 (msg.method_return(send.next_serial()), None)
             }

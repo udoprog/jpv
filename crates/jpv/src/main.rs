@@ -100,8 +100,8 @@
 //! Other commands are listed by `jpv --help`, among them:
 //!
 //! * `jpv cli <query>` searches from the command line.
-//! * `jpv send-clipboard --type 'text/plain;charset=utf-8' <text>` sends text to
-//!   the running service for analysis (requires the `dbus` feature).
+//! * `jpv send-clipboard <text>` sends text to the running service for
+//!   analysis (requires the `dbus` feature).
 //!
 //! Commands that talk to the service use D-Bus activation where available, so
 //! the service is started when needed.

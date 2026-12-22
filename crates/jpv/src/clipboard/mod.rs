@@ -7,6 +7,9 @@
 //!
 //! Elsewhere the watcher stays idle.
 
+mod content;
+pub(crate) use self::content::{prepare, recognize, Clipboard, Content, Prepared};
+
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[path = "wayland.rs"]
 mod r#impl;

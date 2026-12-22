@@ -8,8 +8,9 @@ use tokio::sync::futures::Notified;
 use winctx::event::{ClipboardEvent, Event, MouseButton};
 
 use crate::background::Background;
+use crate::clipboard::Content;
 use crate::open_uri;
-use crate::system::{self, Setup, Start, StartError, SystemEvents};
+use crate::system::{Setup, Start, StartError};
 use crate::VERSION;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -61,8 +62,7 @@ impl Start for Windows {
         &'a mut self,
         port: u16,
         shutdown: Notified<'a>,
-        system_events: &'a SystemEvents,
-        _: &'a Background,
+        background: &'a Background,
     ) -> Pin<Box<dyn Future<Output = Result<(), StartError>> + 'a>> {
         Box::pin(async move {
             let mut shutdown = pin!(Fuse::new(shutdown));
@@ -91,10 +91,10 @@ impl Start for Windows {
                                 ClipboardEvent::BitMap(bitmap) => {
                                     let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(& bitmap[..])).context(Message::DecodingImage)?;
                                     let image = image::DynamicImage::from_decoder(decoder).context(Message::DecodingImage)?;
-                                    system_events.send(system::Event::SendDynamicImage(image.clone()));
+                                    background.send_clipboard(Content::Image(image));
                                 }
                                 ClipboardEvent::Text(text) => {
-                                    system_events.send(system::Event::SendText(text.clone()));
+                                    background.send_clipboard(Content::Text(text));
                                 }
                                 _ => {}
                             },

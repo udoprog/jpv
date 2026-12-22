@@ -144,6 +144,30 @@ impl Deref for TesseractString {
     }
 }
 
+/// Get the length of a line, after checking that tesseract can read an image of
+/// `len` bytes with the given layout.
+fn bytes_per_line(
+    len: usize,
+    width: usize,
+    height: usize,
+    bytes_per_pixel: usize,
+) -> Result<usize> {
+    if !matches!(bytes_per_pixel, 1 | 3 | 4) {
+        return Err(Error::from(IllegalBytesPerPixel));
+    }
+
+    let bytes_per_line = width.checked_mul(bytes_per_pixel).context(ImageTooSmall)?;
+
+    if bytes_per_line
+        .checked_mul(height)
+        .is_none_or(|expected| expected > len)
+    {
+        return Err(Error::from(ImageTooSmall));
+    }
+
+    Ok(bytes_per_line)
+}
+
 /// A base API instance, associated with a specific language.
 pub struct Tesseract {
     path: Box<Path>,
@@ -158,6 +182,9 @@ impl Tesseract {
     }
 
     /// Convert image data to text.
+    ///
+    /// The image must be 8-bit grayscale, RGB or RGBA, which is 1, 3 or 4 bytes
+    /// per pixel.
     pub fn image_to_text(
         &mut self,
         frame_data: &[u8],
@@ -165,20 +192,7 @@ impl Tesseract {
         height: usize,
         bytes_per_pixel: usize,
     ) -> Result<TesseractString, Error> {
-        if bytes_per_pixel == 0 {
-            return Err(Error::from(IllegalBytesPerPixel));
-        }
-
-        let bytes_per_line = width
-            .checked_mul(bytes_per_pixel)
-            .context(IllegalBytesPerPixel)?;
-
-        if bytes_per_line
-            .checked_mul(height)
-            .is_none_or(|len| len > frame_data.len())
-        {
-            return Err(Error::from(ImageTooSmall));
-        }
+        let bytes_per_line = bytes_per_line(frame_data.len(), width, height, bytes_per_pixel)?;
 
         let width = c_int::try_from(width).context(TryFromIntError)?;
         let height = c_int::try_from(height).context(TryFromIntError)?;
@@ -235,3 +249,29 @@ impl Drop for Tesseract {
 
 unsafe impl Send for Tesseract {}
 unsafe impl Sync for Tesseract {}
+
+#[cfg(test)]
+mod tests {
+    use super::bytes_per_line;
+
+    #[test]
+    fn refuses_unsupported_depths() {
+        for bytes_per_pixel in [1, 3, 4] {
+            assert_eq!(
+                bytes_per_line(1024, 4, 2, bytes_per_pixel).ok(),
+                Some(4 * bytes_per_pixel)
+            );
+        }
+
+        for bytes_per_pixel in [0, 2, 5, 6, 8, 16] {
+            assert!(bytes_per_line(1024, 4, 2, bytes_per_pixel).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_too_little_data() {
+        assert!(bytes_per_line(24, 4, 2, 3).is_ok());
+        assert!(bytes_per_line(23, 4, 2, 3).is_err());
+        assert!(bytes_per_line(24, usize::MAX, 2, 3).is_err());
+    }
+}

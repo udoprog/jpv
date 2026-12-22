@@ -26,7 +26,7 @@ pub(crate) enum Message {
     )]
     #[cfg(any(unix, windows))]
     Initialize(Box<str>),
-    #[message("Bytes per pixel must be a smaller non-zero multiple of width")]
+    #[message("Images must have 1, 3 or 4 bytes per pixel")]
     #[cfg(any(unix, windows))]
     IllegalBytesPerPixel,
     #[message("Image data is smaller than its dimensions")]

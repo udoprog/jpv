@@ -16,7 +16,8 @@ use wayland_client::{
 use wayland_protocols::ext::data_control::v1::client as ext;
 use wayland_protocols_wlr::data_control::v1::client as wlr;
 
-use crate::system::{Event, SendClipboardData, SystemEvents};
+use super::Content;
+use crate::background::Background;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -76,19 +77,27 @@ const MIME_TYPES: &[&str] = &[
     "image/jpg",
 ];
 
+/// Offered by password managers along with a password.
+const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
 /// The largest selection we read.
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
 /// How long we wait for the selection owner to send its data.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Pick the mime type to request out of the ones offered.
+/// Pick the mime type to request out of the ones offered, which is none for a
+/// password.
 fn pick_mime_type<'a, I>(offered: I) -> Option<&'static str>
 where
     I: IntoIterator<Item = &'a str>,
     I::IntoIter: Clone,
 {
     let offered = offered.into_iter();
+
+    if offered.clone().any(|m| m == PASSWORD_HINT) {
+        return None;
+    }
 
     MIME_TYPES
         .iter()
@@ -97,11 +106,11 @@ where
 }
 
 /// Watch the clipboard for as long as the service runs, sending each new
-/// selection as [`Event::SendClipboardData`] while `capture` is set.
+/// selection as [`Content::Data`] while `capture` is set.
 ///
 /// Returns once if the compositor does not support data-control, after logging
 /// why.
-pub(crate) async fn run(capture: watch::Receiver<bool>, system_events: SystemEvents) -> Result<()> {
+pub(crate) async fn run(capture: watch::Receiver<bool>, background: Background) -> Result<()> {
     let conn = match Connection::connect_to_env() {
         Ok(conn) => conn,
         Err(error) => {
@@ -118,7 +127,7 @@ pub(crate) async fn run(capture: watch::Receiver<bool>, system_events: SystemEve
     };
 
     tracing::info!("Clipboard capture available through {}", watcher.protocol);
-    watcher.run(conn, capture, system_events).await
+    watcher.run(conn, capture, background).await
 }
 
 /// An offer from either protocol.
@@ -266,7 +275,7 @@ impl Watcher {
         mut self,
         conn: Connection,
         mut capture: watch::Receiver<bool>,
-        system_events: SystemEvents,
+        background: Background,
     ) -> Result<()> {
         let poll_fd = conn
             .backend()
@@ -294,7 +303,7 @@ impl Watcher {
             if let Some(selection) = self.state.selection.take() {
                 if *capture.borrow() {
                     match self.read(&conn, &selection).await {
-                        Ok(Some(data)) => system_events.send(Event::SendClipboardData(data)),
+                        Ok(Some(content)) => background.send_clipboard(content),
                         Ok(None) => {}
                         Err(error) => tracing::warn!("Reading the clipboard: {error:#}"),
                     }
@@ -335,14 +344,10 @@ impl Watcher {
     }
 
     /// Read the given selection in the preferred mime type.
-    async fn read(
-        &self,
-        conn: &Connection,
-        selection: &Selection,
-    ) -> Result<Option<SendClipboardData>> {
+    async fn read(&self, conn: &Connection, selection: &Selection) -> Result<Option<Content>> {
         let Some(mime_type) = pick_mime_type(selection.mime_types.iter().map(String::as_str))
         else {
-            tracing::debug!(mime_types = ?selection.mime_types, "No supported mime type in selection");
+            tracing::debug!(mime_types = ?selection.mime_types, "Nothing to capture in selection");
             return Ok(None);
         };
 
@@ -381,7 +386,7 @@ impl Watcher {
 
         tracing::trace!(?mime_type, len = data.len(), "Captured clipboard");
 
-        Ok(Some(SendClipboardData {
+        Ok(Some(Content::Data {
             mimetype: mime_type.to_owned(),
             data,
         }))
@@ -534,5 +539,13 @@ mod tests {
         );
         assert_eq!(pick_mime_type(["text/html", "TEXT"]), None);
         assert_eq!(pick_mime_type([]), None);
+    }
+
+    #[test]
+    fn skips_passwords() {
+        assert_eq!(
+            pick_mime_type(["UTF8_STRING", "text/plain", "x-kde-passwordManagerHint"]),
+            None
+        );
     }
 }

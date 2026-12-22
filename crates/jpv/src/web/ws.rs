@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::net::SocketAddr;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -14,7 +13,6 @@ use musli::Encode;
 use rand::prelude::*;
 use rand::rngs::StdRng;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::Mutex;
 use tokio::time::Duration;
 use tokio_stream::StreamExt;
 use tracing::{Instrument, Level};
@@ -381,74 +379,11 @@ impl Server {
 
     async fn system_event(&mut self, event: system::Event) -> Result<()> {
         match event {
-            system::Event::SendClipboardData(clipboard) => match clipboard.mimetype.as_str() {
-                "UTF8_STRING" | "text/plain;charset=utf-8" => {
-                    let data = filter_data(&clipboard.data);
-
-                    self.send(api::ClientEvent::Broadcast(api::Broadcast {
-                        kind: api::BroadcastKind::SendClipboardData(api::SendClipboard {
-                            ty: Some("text/plain"),
-                            data: data.as_ref(),
-                        }),
-                    }))
-                    .await?;
-                }
-                "STRING" | "text/plain" => {
-                    let Some(data) = decode_escaped(&clipboard.data[..]) else {
-                        tracing::warn!("failed to decode");
-                        return Ok(());
-                    };
-
-                    let data = filter_data(&data);
-
-                    self.send(api::ClientEvent::Broadcast(api::Broadcast {
-                        kind: api::BroadcastKind::SendClipboardData(api::SendClipboard {
-                            ty: Some("text/plain"),
-                            data: data.as_ref(),
-                        }),
-                    }))
-                    .await?;
-                }
-                ty @ "application/json" => {
-                    self.send(api::ClientEvent::Broadcast(api::Broadcast {
-                        kind: api::BroadcastKind::SendClipboardData(api::SendClipboard {
-                            ty: Some(ty),
-                            data: &clipboard.data,
-                        }),
-                    }))
-                    .await?;
-                }
-                ty => {
-                    let Some(tesseract) = self.bg.tesseract() else {
-                        return Ok(());
-                    };
-
-                    let Some(event) = handle_mimetype_image(tesseract, ty, &clipboard).await?
-                    else {
-                        return Ok(());
-                    };
-
-                    self.send(event).await?;
-                }
-            },
-            system::Event::SendDynamicImage(image) => {
-                let Some(tesseract) = self.bg.tesseract() else {
-                    return Ok(());
-                };
-
-                let Some(event) = handle_image(tesseract, image).await? else {
-                    return Ok(());
-                };
-
-                self.send(event).await?;
-            }
-            system::Event::SendText(text) => {
-                let data = filter_data(&text);
-
+            system::Event::Clipboard(clipboard) => {
                 self.send(api::ClientEvent::Broadcast(api::Broadcast {
                     kind: api::BroadcastKind::SendClipboardData(api::SendClipboard {
-                        ty: Some("text/plain"),
-                        data: data.as_ref(),
+                        ty: Some(clipboard.ty),
+                        data: &clipboard.data,
                     }),
                 }))
                 .await?;
@@ -493,185 +428,4 @@ impl Server {
 
         Ok(())
     }
-}
-
-fn decode_escaped(data: &[u8]) -> Option<String> {
-    fn h(b: u8) -> Option<u32> {
-        let b = match b {
-            b'a'..=b'f' => b - b'a' + 10,
-            b'A'..=b'F' => b - b'A' + 10,
-            b'0'..=b'9' => b - b'0',
-            _ => return None,
-        };
-
-        Some(b as u32)
-    }
-
-    let mut s = String::new();
-
-    let mut it = data.iter().copied();
-
-    while let Some(b) = it.next() {
-        match (b, it.clone().next()) {
-            (b'\\', Some(b'u')) => {
-                it.next();
-                let [a, b, c, d] = [it.next()?, it.next()?, it.next()?, it.next()?];
-                let [a, b, c, d] = [h(a)?, h(b)?, h(c)?, h(d)?];
-                let c = (a << 12) | (b << 8) | (c << 4) | d;
-                s.push(char::from_u32(c)?);
-            }
-            (b'\\', Some(b'\\')) => {
-                it.next();
-                s.push('\\');
-            }
-            (c, _) if c.is_ascii() => {
-                s.push(c as char);
-            }
-            _ => {}
-        }
-    }
-
-    Some(s)
-}
-
-async fn handle_mimetype_image(
-    tesseract: &Mutex<tesseract::Tesseract>,
-    ty: &str,
-    c: &system::SendClipboardData,
-) -> Result<Option<api::OwnedClientEvent>> {
-    use image::ImageFormat;
-
-    let format = match ty {
-        "image/png" => ImageFormat::Png,
-        "image/tiff" => ImageFormat::Tiff,
-        "image/webp" => ImageFormat::WebP,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        _ => return Ok(None),
-    };
-
-    tracing::trace!(len = c.data.len(), "Decoding image");
-
-    let image = match image::load_from_memory_with_format(&c.data[..], format) {
-        Ok(image) => image,
-        Err(error) => {
-            tracing::warn!(?error, "Failed to load clipboard image");
-            return Ok(None);
-        }
-    };
-
-    handle_image(tesseract, image).await
-}
-
-async fn handle_image(
-    tesseract: &Mutex<tesseract::Tesseract>,
-    image: image::DynamicImage,
-) -> Result<Option<api::OwnedClientEvent>> {
-    let data = image.as_bytes();
-    let width = usize::try_from(image.width()).context(super::Message::ImageDimensions)?;
-    let height = usize::try_from(image.height()).context(super::Message::ImageDimensions)?;
-    let bytes_per_pixel = usize::from(image.color().bytes_per_pixel());
-
-    tracing::trace!(len = data.len(), width, height, bytes_per_pixel);
-
-    let text = match tesseract
-        .lock()
-        .await
-        .image_to_text(data, width, height, bytes_per_pixel)
-    {
-        Ok(text) => text,
-        Err(error) => {
-            tracing::warn!(?error, "Image recognition failed");
-            return Ok(None);
-        }
-    };
-
-    let trimmed = trim_whitespace(&text[..]);
-
-    tracing::trace!(text = &text[..], ?trimmed, "Recognized");
-
-    Ok(Some(api::OwnedClientEvent::Broadcast(
-        api::OwnedBroadcast {
-            kind: api::OwnedBroadcastKind::SendClipboardData(api::OwnedSendClipboard {
-                ty: Some("text/plain".to_owned()),
-                data: filter_data(trimmed.as_ref()).into(),
-            }),
-        },
-    )))
-}
-
-fn trim_whitespace(input: &str) -> Cow<'_, str> {
-    let mut output = String::new();
-    let mut c = input.char_indices();
-
-    'ws: {
-        for (n, c) in c.by_ref() {
-            if c.is_whitespace() {
-                output.push_str(&input[..n]);
-                break 'ws;
-            }
-        }
-
-        return Cow::Borrowed(input);
-    };
-
-    for (_, c) in c {
-        if !c.is_whitespace() {
-            output.push(c);
-        }
-    }
-
-    Cow::Owned(output)
-}
-
-fn filter_data<T>(data: &T) -> Cow<'_, [u8]>
-where
-    T: ?Sized + AsRef<[u8]>,
-{
-    let mut data = data.as_ref();
-
-    fn filter(b: u8) -> bool {
-        b.is_ascii_control() || b.is_ascii_whitespace()
-    }
-
-    while let [a, rest @ ..] = data {
-        if filter(*a) {
-            data = rest;
-            continue;
-        }
-
-        break;
-    }
-
-    while let [rest @ .., a] = data {
-        if filter(*a) {
-            data = rest;
-            continue;
-        }
-
-        break;
-    }
-
-    let mut output = Vec::new();
-    let mut it = data.iter().enumerate();
-
-    'ws: {
-        for (n, b) in it.by_ref() {
-            if filter(*b) {
-                output.extend_from_slice(&data[..n]);
-                break 'ws;
-            }
-        }
-
-        return Cow::Borrowed(data);
-    }
-
-    for (_, b) in it {
-        if filter(*b) {
-            continue;
-        }
-
-        output.push(*b);
-    }
-
-    Cow::Owned(output)
 }

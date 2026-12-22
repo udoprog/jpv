@@ -85,8 +85,6 @@ pub(crate) enum Message {
     NoSuchKanji,
     #[message("Unsupported request kind {0}")]
     UnsupportedRequest(String),
-    #[message("Image dimensions out of range")]
-    ImageDimensions,
     #[message("Listing directory")]
     ListingDirectory,
     #[message("No home directory")]

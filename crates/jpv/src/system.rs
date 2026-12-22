@@ -6,6 +6,7 @@ use tokio::sync::broadcast::{Receiver, Sender};
 use tokio::sync::futures::Notified;
 
 use crate::background::Background;
+use crate::clipboard::Clipboard;
 
 /// Error raised by the started system integration: D-Bus on Unix, the
 /// window and tray icon on Windows, and none elsewhere.
@@ -22,7 +23,6 @@ pub(crate) trait Start {
         &'a mut self,
         port: u16,
         shutdown: Notified<'a>,
-        system_events: &'a SystemEvents,
         background: &'a Background,
     ) -> Pin<Box<dyn Future<Output = Result<(), StartError>> + 'a>>;
 }
@@ -33,12 +33,6 @@ pub(crate) enum Setup {
     Port(u16),
     #[allow(unused)]
     Busy,
-}
-
-#[derive(Clone)]
-pub(crate) struct SendClipboardData {
-    pub(crate) mimetype: String,
-    pub(crate) data: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -62,11 +56,8 @@ pub(crate) struct TaskCompleted {
 #[derive(Clone)]
 #[allow(unused)]
 pub(crate) enum Event {
-    SendClipboardData(SendClipboardData),
-    /// Send a dynamic image directly.
-    SendDynamicImage(image::DynamicImage),
-    /// Send text to analyze.
-    SendText(String),
+    /// The clipboard changed.
+    Clipboard(Clipboard),
     /// Emit a log entry.
     LogEntry(api::OwnedLogEntry),
     /// Emit task progress.
