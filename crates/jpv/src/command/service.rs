@@ -66,10 +66,12 @@ pub(crate) async fn run(
     system_events: system::SystemEvents,
     log: crate::log::Capture,
 ) -> Result<()> {
-    let bind = service_args.bind.as_deref().unwrap_or(self::web::BIND);
-    let addr: SocketAddr = bind
-        .parse()
-        .with_context(|| Message::ParsingBind(bind.to_owned()))?;
+    let addr = match &service_args.bind {
+        Some(bind) => bind
+            .parse::<SocketAddr>()
+            .with_context(|| Message::ParsingBind(bind.to_owned()))?,
+        None => web::BIND,
+    };
 
     let shutdown = Notify::new();
 
@@ -106,6 +108,16 @@ pub(crate) async fn run(
             return Ok(());
         }
         system::Setup::Busy => {
+            tracing::info!("Already running");
+
+            // There is no way to ask the running service for its port, so
+            // assume that it uses the default one.
+            if !service_args.no_open {
+                let port = web::PORT.unwrap_or(web::BIND.port());
+                let address = format!("http://localhost:{port}");
+                open_uri::open(&address);
+            }
+
             return Ok(());
         }
     };

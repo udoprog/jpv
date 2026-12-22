@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -6,7 +7,7 @@ use axum::routing::get;
 use axum::Router;
 use rust_embed::RustEmbed;
 
-pub(crate) static BIND: &str = "127.0.0.1:44714";
+pub(crate) static BIND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44714);
 pub(crate) static PORT: Option<u16> = None;
 
 pub(crate) fn router() -> Router {

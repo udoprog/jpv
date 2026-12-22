@@ -115,8 +115,21 @@ fn locate(path: &Path, nearest: bool) -> Result<(PathBuf, Option<String>)> {
             .with_context(|| Message::NoSuchDirectory(path.clone()))?;
     }
 
-    let dir = fs::canonicalize(current).map_err(|e| io(current, e))?;
+    let dir = resolve(current).map_err(|e| io(current, e))?;
     Ok((dir, file))
+}
+
+/// Resolve links and `..` in an absolute path.
+#[cfg(not(windows))]
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+/// Canonical paths are verbatim on Windows, such as `\\?\C:\Users`, which isn't
+/// how they are written. An absolute path has no `..` there to resolve.
+#[cfg(windows)]
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+    std::path::absolute(path)
 }
 
 /// The error with its path, in one message since only the outermost one
@@ -150,7 +163,7 @@ mod tests {
 
     use lib::api;
 
-    use super::list;
+    use super::{list, resolve};
 
     fn request(path: &std::path::Path, nearest: bool) -> api::ListDirectory {
         api::ListDirectory {
@@ -194,7 +207,7 @@ mod tests {
         fs::write(&file, b"").unwrap();
 
         let response = list(&request(&file, false)).unwrap();
-        let expected = fs::canonicalize(dir.path()).unwrap();
+        let expected = resolve(dir.path()).unwrap();
         assert_eq!(response.path, expected.to_str().unwrap());
         assert_eq!(response.file.as_deref(), Some("JMdict_e.gz"));
     }
@@ -212,7 +225,7 @@ mod tests {
         assert!(error.to_string().contains(&not_found.to_string()));
 
         let response = list(&request(&missing, true)).unwrap();
-        let expected = fs::canonicalize(dir.path()).unwrap();
+        let expected = resolve(dir.path()).unwrap();
         assert_eq!(response.path, expected.to_str().unwrap());
         assert_eq!(response.file.as_deref(), Some("out.gz"));
     }

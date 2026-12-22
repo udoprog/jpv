@@ -53,7 +53,7 @@ pub(crate) enum Message {
     #[message("Failed to get `CurrentVersion` key from registry")]
     #[cfg(windows)]
     GetRegistryCurrentVersion,
-    #[message("Unsupported version `{0}, expected major version `{1}`")]
+    #[message("Unsupported version `{0}`, expected major version `{1}`")]
     #[cfg(windows)]
     UnsupportedMajorVersion(Box<str>, u32),
     #[message(

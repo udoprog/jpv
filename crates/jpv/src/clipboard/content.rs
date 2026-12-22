@@ -82,6 +82,23 @@ pub(crate) fn prepare(content: Content) -> Prepared {
     Prepared::Image(Image::Encoded(format, data))
 }
 
+/// Decode a bitmap without a file header, as it is on the Windows clipboard.
+#[cfg(any(windows, test))]
+pub(crate) fn decode_bitmap(data: &[u8]) -> image::ImageResult<DynamicImage> {
+    use image::codecs::bmp::BmpDecoder;
+    use image::{ImageDecoder, Limits};
+
+    let mut decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(data))?;
+
+    // The size is whatever the header says, and isn't limited by default when
+    // using a decoder directly.
+    let mut limits = Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+
+    DynamicImage::from_decoder(decoder)
+}
+
 /// Recognize the text in an image, or `None` if there is none.
 ///
 /// This is slow and blocks the current thread.
@@ -219,8 +236,8 @@ mod tests {
     use image::{DynamicImage, ImageFormat};
 
     use super::{
-        decode_escaped, filter_data, prepare, recognize, trim_whitespace, Clipboard, Content,
-        Image, Prepared,
+        decode_bitmap, decode_escaped, filter_data, prepare, recognize, trim_whitespace, Clipboard,
+        Content, Image, Prepared,
     };
 
     fn ready(mimetype: &str, data: &[u8]) -> Clipboard {
@@ -355,6 +372,29 @@ mod tests {
 
             assert_eq!(clipboard.unwrap().data, "日本語".as_bytes());
         }
+    }
+
+    #[test]
+    fn decodes_bitmaps() {
+        const FILE_HEADER: usize = 14;
+
+        let expected = DynamicImage::new_rgb8(3, 2);
+        let mut bitmap = Cursor::new(Vec::new());
+        expected.write_to(&mut bitmap, ImageFormat::Bmp).unwrap();
+        let mut bitmap = bitmap.into_inner().split_off(FILE_HEADER);
+        assert_eq!(decode_bitmap(&bitmap).unwrap(), expected);
+
+        assert!(decode_bitmap(b"").is_err());
+        assert!(decode_bitmap(b"not a bitmap").is_err());
+        assert!(decode_bitmap(&bitmap[..bitmap.len() - 24]).is_err());
+
+        // Dimensions which would need gigabytes of memory.
+        bitmap[4..8].copy_from_slice(&60000i32.to_le_bytes());
+        bitmap[8..12].copy_from_slice(&60000i32.to_le_bytes());
+        assert!(matches!(
+            decode_bitmap(&bitmap),
+            Err(image::ImageError::Limits(..))
+        ));
     }
 
     #[test]

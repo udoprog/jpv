@@ -8,6 +8,8 @@
 //! Elsewhere the watcher stays idle.
 
 mod content;
+#[cfg(windows)]
+pub(crate) use self::content::decode_bitmap;
 pub(crate) use self::content::{prepare, recognize, Clipboard, Content, Prepared};
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]

@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::io::Cursor;
 use std::pin::{pin, Pin};
 
 use async_fuse::Fuse;
@@ -8,7 +7,7 @@ use tokio::sync::futures::Notified;
 use winctx::event::{ClipboardEvent, Event, MouseButton};
 
 use crate::background::Background;
-use crate::clipboard::Content;
+use crate::clipboard::{decode_bitmap, Content};
 use crate::open_uri;
 use crate::system::{Setup, Start, StartError};
 use crate::VERSION;
@@ -30,14 +29,11 @@ enum Message {
     BuildingWindow,
     #[message("Running the event loop")]
     EventLoop,
-    #[message("Decoding clipboard image")]
-    DecodingImage,
 }
 
 #[derive(Debug, because::Source)]
 enum Source {
     Winctx(winctx::Error),
-    Image(image::ImageError),
 }
 
 const ICON: &[u8] = include_bytes!("../../res/jpv22.ico");
@@ -88,11 +84,10 @@ impl Start for Windows {
                     event = event_loop.tick() => {
                         match event.context(Message::EventLoop)? {
                             Event::Clipboard { event, .. } => match event {
-                                ClipboardEvent::BitMap(bitmap) => {
-                                    let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(& bitmap[..])).context(Message::DecodingImage)?;
-                                    let image = image::DynamicImage::from_decoder(decoder).context(Message::DecodingImage)?;
-                                    background.send_clipboard(Content::Image(image));
-                                }
+                                ClipboardEvent::BitMap(bitmap) => match decode_bitmap(&bitmap) {
+                                    Ok(image) => background.send_clipboard(Content::Image(image)),
+                                    Err(error) => tracing::warn!(?error, "Failed to load clipboard image"),
+                                },
                                 ClipboardEvent::Text(text) => {
                                     background.send_clipboard(Content::Text(text));
                                 }
