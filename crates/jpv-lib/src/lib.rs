@@ -10,6 +10,15 @@
 #![allow(clippy::large_enum_variant)]
 #![allow(clippy::type_complexity)]
 #![allow(clippy::match_like_matches_macro)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::arithmetic_side_effects,
+        clippy::string_slice,
+        clippy::unreachable,
+        reason = "tests may panic, and clippy.toml has no option for these"
+    )
+)]
 
 /// Dictionary magic `JPVD`.
 pub const DATABASE_MAGIC: u32 = 0x4a_50_56_44;

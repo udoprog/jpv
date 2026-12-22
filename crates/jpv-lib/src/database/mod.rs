@@ -540,7 +540,7 @@ pub fn build(
         None,
     );
 
-    let mut count = 0;
+    let mut count = 0usize;
 
     match input {
         Input::Jmdict { jmdict, .. } => {
@@ -556,11 +556,11 @@ pub fn build(
                     entry.senses.extend(senses);
                 }
 
-                if count % 1000 == 0 {
+                if count.is_multiple_of(1000) {
                     reporter.instrument_progress(1000);
                 }
 
-                count += 1;
+                count = count.saturating_add(1);
 
                 output.clear();
                 ENCODING
@@ -634,11 +634,11 @@ pub fn build(
             while let Some(c) = kanjidic2.parse().context(Message::ParsingKanjidic2)? {
                 check_shutdown(shutdown)?;
 
-                if count % 1000 == 0 {
+                if count.is_multiple_of(1000) {
                     reporter.instrument_progress(1000);
                 }
 
-                count += 1;
+                count = count.saturating_add(1);
 
                 output.clear();
                 ENCODING
@@ -712,11 +712,11 @@ pub fn build(
             while let Some(entry) = jmnedict.next().context(Message::ParsingJmnedict)? {
                 check_shutdown(shutdown)?;
 
-                if count % 1000 == 0 {
+                if count.is_multiple_of(1000) {
                     reporter.instrument_progress(1000);
                 }
 
-                count += 1;
+                count = count.saturating_add(1);
 
                 output.clear();
                 ENCODING
@@ -749,11 +749,11 @@ pub fn build(
             while let Some(entry) = parser.parse() {
                 check_shutdown(shutdown)?;
 
-                if count % 1000 == 0 {
+                if count.is_multiple_of(1000) {
                     reporter.instrument_progress(1000);
                 }
 
-                count += 1;
+                count = count.saturating_add(1);
 
                 output.clear();
                 ENCODING
@@ -959,41 +959,8 @@ fn populate_analyzed<'a>(
 
 fn full_to_half_char(c: char) -> Option<char> {
     let c = match c {
-        '\u{FF01}' => '!',
-        '\u{FF02}' => '"',
-        '\u{FF03}' => '#',
-        '\u{FF04}' => '$',
-        '\u{FF05}' => '%',
-        '\u{FF06}' => '&',
-        '\u{FF07}' => '\'',
-        '\u{FF08}' => '(',
-        '\u{FF09}' => ')',
-        '\u{FF0A}' => '*',
-        '\u{FF0B}' => '+',
-        '\u{FF0C}' => ',',
-        '\u{FF0D}' => '-',
-        '\u{FF0E}' => '.',
-        '\u{FF0F}' => '/',
-        '\u{FF10}'..='\u{FF19}' => ((c as u32 - 0xFF10) as u8 + b'0') as char,
-        '\u{FF1A}' => ':',
-        '\u{FF1B}' => ';',
-        '\u{FF1C}' => '<',
-        '\u{FF1D}' => '=',
-        '\u{FF1E}' => '>',
-        '\u{FF1F}' => '?',
-        '\u{FF20}' => '@',
-        '\u{FF21}'..='\u{FF3A}' => ((c as u32 - 0xFF21) as u8 + b'A') as char,
-        '\u{FF3B}' => '[',
-        '\u{FF3C}' => '\\',
-        '\u{FF3D}' => ']',
-        '\u{FF3E}' => '^',
-        '\u{FF3F}' => '_',
-        '\u{FF40}' => '`',
-        '\u{FF41}'..='\u{FF5A}' => ((c as u32 - 0xFF41) as u8 + b'a') as char,
-        '\u{FF5B}' => '{',
-        '\u{FF5C}' => '|',
-        '\u{FF5D}' => '}',
-        '\u{FF5E}' => '~',
+        // Laid out like the printable part of ASCII.
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c).checked_sub(0xFEE0)?)?,
         '\u{FF5F}' => '\u{2985}',
         '\u{FF60}' => '\u{2986}',
         '\u{FFE0}' => '\u{00A2}',
@@ -1012,29 +979,12 @@ fn full_to_half_char(c: char) -> Option<char> {
 }
 
 fn full_to_half_string(input: &str) -> Option<String> {
-    let mut output = String::new();
-
-    let mut it = input.char_indices();
-
-    'escape: {
-        for (index, c) in it.by_ref() {
-            let Some(c) = full_to_half_char(c) else {
-                continue;
-            };
-
-            output.push_str(&input[..index]);
-            output.push(c);
-            break 'escape;
-        }
-
+    if !input.chars().any(|c| full_to_half_char(c).is_some()) {
         return None;
     }
 
-    for (_, c) in it {
-        output.push(full_to_half_char(c).unwrap_or(c));
-    }
-
-    Some(output)
+    let half = input.chars().map(|c| full_to_half_char(c).unwrap_or(c));
+    Some(half.collect())
 }
 
 fn other_readings(
@@ -1521,7 +1471,9 @@ impl Database {
                         continue 'outer;
                     };
 
-                    rest = rest.get(next + part.len()..).unwrap_or_default();
+                    rest = rest
+                        .get(next.saturating_add(part.len())..)
+                        .unwrap_or_default();
                 }
 
                 if !rest.ends_with(tail.as_bytes()) {
@@ -1625,7 +1577,7 @@ impl Database {
         }
 
         for ((index, offset), entry_stems) in candidates {
-            let d = &self.indexes[index];
+            let d = self.indexes.get(index).context(Message::MissingIndex)?;
             let Some(bytes) = d.data.as_buf().get(offset as usize..) else {
                 return Err(Error::from(Message::MissingEntry(offset)));
             };

@@ -33,9 +33,10 @@ impl Priority {
     /// Parse a priority.
     pub fn parse(string: &str) -> Option<Priority> {
         let n = string.find(char::is_numeric)?;
-        let level = string[n..].parse().ok()?;
+        let (kind, level) = string.split_at_checked(n)?;
+        let level = level.parse().ok()?;
 
-        let kind = match &string[..n] {
+        let kind = match kind {
             "ichi" => PriorityKind::Ichi,
             "news" => PriorityKind::News,
             "gai" => PriorityKind::Gai,

@@ -15,7 +15,8 @@ use crate::token::Token;
 use crate::PartOfSpeech;
 
 use super::{
-    build, Database, Entry, Id, InflectionData, Input, Location, PhraseIndex, Search, Source,
+    build, full_to_half_string, Database, Entry, Id, InflectionData, Input, Location, PhraseIndex,
+    Search, Source,
 };
 
 const KANJIDIC2: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -135,6 +136,24 @@ const JMDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </entry>
 </JMdict>
 "#;
+
+/// Full width text is indexed in half width too.
+#[test]
+fn full_width_to_half_width() {
+    let full = (0xFF01..=0xFF5E).filter_map(char::from_u32);
+    let half = (0x21..=0x7E).filter_map(char::from_u32);
+
+    assert_eq!(
+        full_to_half_string(&full.collect::<String>()),
+        Some(half.collect())
+    );
+
+    assert_eq!(
+        full_to_half_string("食ＣＤ￥盤").as_deref(),
+        Some("食CD¥盤")
+    );
+    assert_eq!(full_to_half_string("食べるCD"), None);
+}
 
 struct TempIndex(PathBuf);
 

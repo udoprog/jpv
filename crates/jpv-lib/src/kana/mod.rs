@@ -77,16 +77,18 @@ pub struct Fragments<'a> {
 
 impl<'a> Fragments<'a> {
     /// Construct a kanji/reading pair with a common suffix.
-    pub fn new<A, B, C>(text: A, reading: B, suffix: C) -> Self
-    where
-        A: IntoIterator<Item = &'a str>,
-        B: IntoIterator<Item = &'a str>,
-        C: IntoIterator<Item = &'a str>,
-    {
+    ///
+    /// Passing more than three strings for the text or the reading, or more
+    /// than four for the suffix, is a compile error.
+    pub fn new<const A: usize, const B: usize, const C: usize>(
+        text: [&'a str; A],
+        reading: [&'a str; B],
+        suffix: [&'a str; C],
+    ) -> Self {
         Fragments {
-            text: Concat::from_iter(text),
-            reading: Concat::from_iter(reading),
-            suffix: Concat::from_iter(suffix),
+            text: Concat::new(text),
+            reading: Concat::new(reading),
+            suffix: Concat::new(suffix),
         }
     }
 

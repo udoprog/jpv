@@ -233,7 +233,7 @@ impl<'a> Segment<'a> {
                 ),)*
                 $(kana $kana:tt,)*
             ) => {
-                match &self.string[..] {
+                match self.string {
                     $(
                         $kata => $hira,
                         $($w => $hira,)*
@@ -262,7 +262,7 @@ impl<'a> Segment<'a> {
                 ),)*
                 $(kana $kana:tt,)*
             ) => {
-                match &self.string[..] {
+                match self.string {
                     $(
                         $hira => $kata,
                         $($w => $kata,)*
@@ -296,7 +296,7 @@ impl<'a> Segment<'a> {
                     kana ($kana:expr, w = $kw:expr, $(w = $kw_:expr,)*),
                 )*
             ) => {
-                match &self.string[..] {
+                match self.string {
                     $(
                         $hira => $w,
                         $kata => $w,

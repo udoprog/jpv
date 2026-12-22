@@ -14,28 +14,21 @@ impl<'a> Iterator for Morae<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut it = self.input.chars();
+        let mut it = self.input.char_indices();
 
-        let a = it.next()?;
-        let b = it
-            .next()
-            .map(|c| (c, kana::is_hiragana_lower(c) || kana::is_katakana_lower(c)));
+        let (_, a) = it.next()?;
+        let mut end = it.offset();
 
-        let head = match (kana::is_hiragana_upper(a) || kana::is_katakana_upper(a), b) {
-            (true, Some((b, true))) => {
-                let end = a.len_utf8() + b.len_utf8();
-                let (head, tail) = self.input.split_at(end);
-                self.input = tail;
-                head
-            }
-            _ => {
-                let end = a.len_utf8();
-                let (head, tail) = self.input.split_at(end);
-                self.input = tail;
-                head
-            }
-        };
+        if (kana::is_hiragana_upper(a) || kana::is_katakana_upper(a))
+            && it
+                .next()
+                .is_some_and(|(_, b)| kana::is_hiragana_lower(b) || kana::is_katakana_lower(b))
+        {
+            end = it.offset();
+        }
 
+        let (head, tail) = self.input.split_at_checked(end)?;
+        self.input = tail;
         Some(head)
     }
 }

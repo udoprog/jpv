@@ -1,81 +1,44 @@
 use core::fmt;
+use std::array;
 use std::hash::{Hash, Hasher};
 
 /// A concatenation of multiple borrowed strings with fixed size storage.
 #[derive(Clone, Copy)]
 pub struct Concat<'a, const N: usize> {
     storage: [&'a str; N],
-    len: usize,
 }
 
 impl<const N: usize> Default for Concat<'_, N> {
     #[inline]
     fn default() -> Self {
-        Self::empty()
+        Self { storage: [""; N] }
     }
 }
 
 impl<'a, const N: usize> Concat<'a, N> {
-    /// Construct a composite string starting with the given string.
-    pub const fn new(string: &str) -> Concat<'_, N> {
-        let mut this = Concat {
-            storage: [""; N],
-            len: 0,
-        };
+    /// Concatenate the given strings.
+    ///
+    /// Passing more than `N` strings is a compile error.
+    pub fn new<const M: usize>(strings: [&'a str; M]) -> Self {
+        const { assert!(M <= N, "More strings than there is storage for") };
 
-        if !string.is_empty() {
-            this.storage[0] = string;
-            this.len = 1;
+        let mut this = Self::default();
+
+        for (to, string) in this.storage.iter_mut().zip(strings) {
+            *to = string;
         }
 
         this
-    }
-
-    /// Construct an empty composite string.
-    pub const fn empty() -> Concat<'a, N> {
-        Concat {
-            storage: [""; N],
-            len: 0,
-        }
-    }
-
-    /// Push the given string onto storage.
-    pub const fn push(&mut self, string: &'a str) {
-        if !string.is_empty() {
-            assert!(self.len < N, "Capacity overflow");
-            self.storage[self.len] = string;
-            self.len += 1;
-        }
-    }
-
-    /// Iterate over strings.
-    pub fn as_slice(&self) -> &[&'a str] {
-        &self.storage[..self.len]
     }
 
     /// Iterate over characters in the composite word.
     pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
-        self.as_slice().iter().flat_map(|s| s.chars())
+        self.storage.iter().flat_map(|s| s.chars())
     }
 
     /// Test if concat is empty.
     pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-/// Concatenate the given strings together into a single composite string.
-impl<'a, const N: usize> FromIterator<&'a str> for Concat<'a, N> {
-    fn from_iter<I: IntoIterator<Item = &'a str>>(iter: I) -> Self {
-        let mut this = Self::empty();
-
-        for string in iter {
-            if !string.is_empty() {
-                this.push(string);
-            }
-        }
-
-        this
+        self.storage.iter().all(|s| s.is_empty())
     }
 }
 
@@ -122,26 +85,10 @@ impl<const N: usize> fmt::Debug for Concat<'_, N> {
 
 impl<'a, const N: usize> IntoIterator for Concat<'a, N> {
     type Item = &'a str;
-    type IntoIter = IntoIter<'a, N>;
+    type IntoIter = array::IntoIter<&'a str, N>;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
-        IntoIter {
-            iter: self.storage.into_iter().take(self.len),
-        }
-    }
-}
-
-/// Iterator over a concat string.
-pub struct IntoIter<'a, const N: usize> {
-    iter: std::iter::Take<std::array::IntoIter<&'a str, N>>,
-}
-
-impl<'a, const N: usize> Iterator for IntoIter<'a, N> {
-    type Item = &'a str;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.iter.next()
+        self.storage.into_iter()
     }
 }

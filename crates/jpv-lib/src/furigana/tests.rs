@@ -277,4 +277,9 @@ fn pair() {
     test_case!(("ab", ""), ("", "ab"));
     test_case!(("a", "bc"), ("ab", "c"));
     test_case!(("ab", "cd"), ("ab", "cd"));
+
+    // One prefix ends in the middle of a character of the other.
+    assert_ne!(Pair::new("a", "べる"), Pair::new("食", "べる"));
+    assert_ne!(Pair::new("食", "べる"), Pair::new("a", "べる"));
+    assert_ne!(Pair::new("ab", "c"), Pair::new("ab", "cd"));
 }

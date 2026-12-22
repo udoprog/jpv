@@ -28,18 +28,9 @@ impl fmt::Display for Pair<'_> {
 
 impl PartialEq for Pair<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let mn = self.prefix.len().min(other.prefix.len());
-
-        let (a_prefix, a) = self.prefix.split_at(mn);
-        let (b_prefix, b) = other.prefix.split_at(mn);
-
-        let (a, b, prefix) = if a.is_empty() {
-            (self.suffix, other.suffix, b)
-        } else {
-            (other.suffix, self.suffix, a)
-        };
-
-        a_prefix == b_prefix && a.strip_prefix(prefix) == Some(b)
+        let a = self.prefix.bytes().chain(self.suffix.bytes());
+        let b = other.prefix.bytes().chain(other.suffix.bytes());
+        a.eq(b)
     }
 }
 
@@ -191,17 +182,17 @@ pub enum FuriganaGroup<'a> {
 /// Marks such as `ー` are kana if the reading is written with them too.
 /// Otherwise they have a reading of their own, like the `ゝ` in `すゝめ[すすめ]`.
 fn groups<'a>(kanji: &'a str, reading: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
-    let mut it = kanji.chars();
+    let mut it = kanji.char_indices();
     let mut e = None;
-    let mut len = kanji.len();
+    let mut start = kanji.len();
 
     core::iter::from_fn(move || loop {
-        let Some(c) = it.next_back() else {
+        let Some((at, c)) = it.next_back() else {
             return e.take().map(|s| 0..s);
         };
 
-        let s = len;
-        len -= c.len_utf8();
+        let s = start;
+        start = at;
 
         if is_kana(c) || (is_kana_mark(c) && reading.contains(c)) {
             if e.is_none() {
@@ -262,7 +253,7 @@ fn reverse_find<'a>(
                 }
 
                 if last.is_some()
-                    && (morae::iter(group).count() > kanji_count * 2
+                    && (morae::iter(group).count() > kanji_count.saturating_mul(2)
                         || rest.chars().count() < previous_count
                         || (last_has_previous && !has_previous))
                 {
@@ -324,7 +315,7 @@ fn furigana<'a>(
             Some(Kanji(kanji.get(k..g.start)?, reading.get(r..at)?))
         };
 
-        last = (g.end, at + kana.len());
+        last = (g.end, at.saturating_add(kana.len()));
         ret
     })
 }

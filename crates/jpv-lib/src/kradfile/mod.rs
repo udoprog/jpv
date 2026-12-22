@@ -69,12 +69,16 @@ impl<'a> Parser<'a> {
                 self.advance();
             }
 
-            let end = self.pos;
+            let line = self.input.get(start..self.pos);
             self.advance();
+
+            let Some(line) = line else {
+                continue;
+            };
 
             let mut decoder = EUC_JP.new_decoder();
             let (result, _, written) =
-                decoder.decode_to_utf8_without_replacement(&self.input[start..end], &mut buf, true);
+                decoder.decode_to_utf8_without_replacement(line, &mut buf, true);
 
             match result {
                 DecoderResult::InputEmpty => {}
@@ -86,7 +90,7 @@ impl<'a> Parser<'a> {
                 }
             }
 
-            let Ok(line) = str::from_utf8(&buf[..written]) else {
+            let Some(Ok(line)) = buf.get(..written).map(str::from_utf8) else {
                 continue;
             };
 

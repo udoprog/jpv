@@ -40,46 +40,62 @@ impl<'a> StringIndexer<'a> {
         self.total
     }
 
-    fn find(&self, input: &str) -> Option<Ref<str>> {
+    /// Find the offset of a stored string which starts with the input.
+    fn find(&self, input: &str) -> Option<usize> {
         let (&key, &offset) = self.existing.range(input..).next()?;
-
-        if !key.starts_with(input) {
-            return None;
-        }
-
-        Some(Ref::with_metadata(offset, input.len()))
+        key.starts_with(input).then_some(offset)
     }
 
     /// Store the given string while possibly re-using storage for it, returning
     /// the string reference it belongs to.
     pub(crate) fn store(&mut self, buf: &mut OwnedBuf, input: &'a str) -> Result<Ref<str>, Error> {
-        self.total += 1;
+        self.total = self.total.saturating_add(1);
 
-        if let Some(r) = self.find(input) {
-            self.reuse += 1;
-            debug_assert_eq!(buf.load(r)?, input);
-            return Ok(r);
+        if let Some(offset) = self.find(input) {
+            self.reuse = self.reuse.saturating_add(1);
+            return Ok(Ref::try_with_metadata(offset, input.len())?);
         }
 
         let r = buf.store_unsized(input)?;
-        let mut o = r.offset();
+        let start = r.offset();
 
         if let btree_map::Entry::Vacant(e) = self.existing.entry(input) {
-            e.insert(o);
+            e.insert(start);
         }
 
-        let mut it = input.chars();
+        let mut it = input.char_indices();
 
-        while let Some(c) = it.next() {
-            o += c.len_utf8();
-
+        while it.next().is_some() {
             if self.find(it.as_str()).is_some() {
                 continue;
             }
 
-            self.existing.insert(it.as_str(), o);
+            let offset = start.saturating_add(it.offset());
+            self.existing.insert(it.as_str(), offset);
         }
 
         Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuses_storage() -> Result<(), Error> {
+        let mut buf = OwnedBuf::new();
+        let mut indexer = StringIndexer::new();
+
+        let strings = ["食べる", "食べ", "食", "べる", "る", "ab", "a", "b", ""];
+
+        for string in strings {
+            let r = indexer.store(&mut buf, string)?;
+            assert_eq!(buf.load(r)?, string);
+        }
+
+        assert_eq!(indexer.total(), 9);
+        assert_eq!(indexer.reuse(), 7);
+        Ok(())
     }
 }
