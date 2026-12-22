@@ -100,8 +100,8 @@
 //! Other commands are listed by `jpv --help`, among them:
 //!
 //! * `jpv cli <query>` searches from the command line.
-//! * `jpv send-clipboard --type text/plain <text>` sends text to the running
-//!   service for analysis (requires the `dbus` feature).
+//! * `jpv send-clipboard --type 'text/plain;charset=utf-8' <text>` sends text to
+//!   the running service for analysis (requires the `dbus` feature).
 //!
 //! Commands that talk to the service use D-Bus activation where available, so
 //! the service is started when needed.
@@ -110,9 +110,9 @@
 //!
 //! ## GNOME extension
 //!
-//! GNOME and Wayland have no general way to capture the clipboard, so jpv ships
-//! a GNOME Shell extension for it. Install it with `jpv install` (the Fedora RPM
-//! already includes it), log out and back in, then enable it:
+//! GNOME does not let applications watch the clipboard, so jpv ships a GNOME
+//! Shell extension for it. Install it with `jpv install` (the Fedora RPM already
+//! includes it), log out and back in, then enable it:
 //!
 //! ```sh
 //! gnome-extensions enable jpv@tedro.se
@@ -122,7 +122,8 @@
 //!
 //! ![Gnome extension](https://github.com/udoprog/jpv/blob/main/gfx/gnome-extension.png?raw=true)
 //!
-//! Then turn on clipboard capture from its panel item:
+//! Clipboard capture is on once the extension is enabled. Turn it off and on from
+//! its panel item:
 //!
 //! <table>
 //! <tr>
@@ -141,11 +142,14 @@
 //! > you use it: nothing but your local system stops another application from
 //! > pretending to be the dictionary and reading the clipboard.
 //!
-//! Capture is governed by the `capture-clipboard-enabled` setting:
+//! Capture is governed by the `capture-clipboard-enabled` setting, whose schema is
+//! in the extension's directory (under `/usr/share` instead of `~/.local/share`
+//! with the Fedora RPM):
 //!
 //! ```sh
-//! gsettings get se.tedro.japanese-dictionary.plugins capture-clipboard-enabled
-//! gsettings set se.tedro.japanese-dictionary.plugins capture-clipboard-enabled false
+//! SCHEMAS=~/.local/share/gnome-shell/extensions/jpv@tedro.se/schemas
+//! gsettings --schemadir $SCHEMAS get se.tedro.japanese-dictionary.plugins capture-clipboard-enabled
+//! gsettings --schemadir $SCHEMAS set se.tedro.japanese-dictionary.plugins capture-clipboard-enabled false
 //! ```
 //!
 //! <br>
@@ -185,6 +189,16 @@
 //!
 //! <br>
 //!
+//! ## Browser extension
+//!
+//! The extension for Firefox and Chrome looks up the text you point at while
+//! holding Shift, on any page, in the running service. It is built from source,
+//! see [its README][extension].
+//!
+//! [extension]: https://github.com/udoprog/jpv/blob/main/extension/README.md
+//!
+//! <br>
+//!
 //! ## Features
 //!
 //! * `memmap` (default, Unix only) loads the database through memory maps.
@@ -216,7 +230,7 @@
 //! Japanese language data:
 //!
 //! ```sh
-//! sudo dnf install openssl-devel git gcc
+//! sudo dnf install git gcc
 //! sudo dnf install tesseract tesseract-langpack-jpn
 //! ```
 //!
@@ -254,6 +268,7 @@
 //! ```sh
 //! trug build --release
 //! cargo build --release -p jpv --features bundle,gnome,wayland
+//! cargo install cargo-generate-rpm
 //! cargo generate-rpm -p crates/jpv
 //! sudo dnf install target/generate-rpm/jpv-*.rpm
 //! ```
