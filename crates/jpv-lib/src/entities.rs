@@ -8,7 +8,7 @@ macro_rules! entity {
         $(
             $(#[$($meta:meta)*])*
             $vis:vis enum $name:ident {
-                $(<$variant:ident $entity:literal $(($parse:literal))? $doc:literal>)*
+                $(<$variant:ident $entity:literal $doc:literal>)*
             }
         )*
     ) => {
@@ -238,7 +238,7 @@ entity! {
     #[derive(Encode, Decode, Serialize, Deserialize)]
     pub enum ReadingInfo {
         <Gikun "gikun" "gikun (meaning as reading) or jukujikun (special kanji reading)">
-        <IrregularKana "ik" ("rik") "word containing irregular kana usage">
+        <IrregularKana "ik" "word containing irregular kana usage">
         <ObsoleteKana "ok" "out-dated or obsolete kana usage">
         <SearchOnlyKana "sk" "search-only kana form">
         <RareKana "rk" "rarely used kana form">

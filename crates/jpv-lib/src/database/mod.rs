@@ -246,21 +246,8 @@ pub enum PhraseIndex {
 
 /// Data stored for a given inflection.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    Encode,
-    Decode,
-    ZeroCopy,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Encode, Decode,
 )]
-#[repr(C)]
 pub struct InflectionData {
     pub reading: inflection::Reading,
     pub inflection: Inflection,
@@ -526,7 +513,6 @@ pub fn build(
     let mut by_pos = HashMap::<_, HashSet<_>>::new();
     let mut kanji_literals = HashMap::new();
     let mut input_radicals = HashMap::new();
-    let mut input_radicals_to_kanji = HashMap::<_, Vec<_>>::new();
     let mut phrases = Vec::new();
     let mut kanji = Vec::new();
 
@@ -777,13 +763,6 @@ pub fn build(
                 let radicals_ref =
                     buf.store_slice(&output).context(Message::Storing)?.offset() as u32;
                 input_radicals.insert(entry.kanji, radicals_ref);
-
-                for radical in entry.radicals {
-                    input_radicals_to_kanji
-                        .entry(radical)
-                        .or_default()
-                        .push(radicals_ref);
-                }
             }
         }
     }
@@ -799,7 +778,6 @@ pub fn build(
     let mut readings2 = Vec::with_capacity(lookup.len());
     let by_kanji_literal;
     let radicals;
-    let radicals_to_kanji;
 
     {
         let mut indexer = StringIndexer::new();
@@ -840,17 +818,6 @@ pub fn build(
             for (key, value) in &input_radicals {
                 let s = indexer.store(&mut buf, key).context(Message::Storing)?;
                 output.insert(s, *value);
-            }
-
-            output
-        };
-
-        radicals_to_kanji = {
-            let mut output = HashMap::new();
-
-            for (key, values) in &input_radicals_to_kanji {
-                let s = indexer.store(&mut buf, key).context(Message::Storing)?;
-                output.insert(s, values);
             }
 
             output
@@ -917,19 +884,6 @@ pub fn build(
         swiss::store_map(&mut buf, radicals).context(Message::Storing)?
     };
 
-    let radicals_to_kanji = {
-        tracing::info!("Storing radicals_to_kanji: {}...", radicals_to_kanji.len());
-
-        let mut intermediate = Vec::new();
-
-        for (key, values) in radicals_to_kanji {
-            let values = buf.store_slice(values).context(Message::Storing)?;
-            intermediate.push((key, values));
-        }
-
-        swiss::store_map(&mut buf, intermediate).context(Message::Storing)?
-    };
-
     let by_sequence = {
         tracing::info!("Storing by_sequence: {}...", by_sequence.len());
         swiss::store_map(&mut buf, by_sequence).context(Message::Storing)?
@@ -943,7 +897,6 @@ pub fn build(
             by_pos,
             by_kanji_literal,
             radicals,
-            radicals_to_kanji,
             by_sequence,
             phrases,
             kanji,

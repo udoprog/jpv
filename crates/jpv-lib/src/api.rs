@@ -293,18 +293,6 @@ pub struct Broadcast<'a> {
 
 #[borrowme::borrowme]
 #[derive(Debug, Encode, Decode)]
-#[musli(mode = Text, name_all = "kebab-case")]
-pub enum ClientResponse<'a> {
-    Search(SearchResponse<'a>),
-    Analyze(AnalyzeResponse<'a>),
-    GetConfig(Config),
-    Error(String),
-    UpdatedConfig,
-    Empty,
-}
-
-#[borrowme::borrowme]
-#[derive(Debug, Encode, Decode)]
 pub struct ClientRequestEnvelope<'de> {
     pub index: usize,
     pub serial: u32,

@@ -1,9 +1,7 @@
 //! Conjugation of verbs and adjectives, based on their word class.
 
 use fixed_map::Set;
-use musli::mode::{Binary, Text};
 use musli::{Decode, Encode};
-use musli_zerocopy::ZeroCopy;
 use serde::{Deserialize, Serialize};
 
 use crate::inflection::{Inflections, WordClass};
@@ -11,47 +9,10 @@ use crate::jmdict::Entry;
 use crate::kana::Full;
 use crate::PartOfSpeech;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    Encode,
-    Decode,
-    ZeroCopy,
-)]
-#[repr(u8)]
-#[zero_copy(bounds = {T: ZeroCopy})]
-#[musli(mode = Binary, bound = {T: Encode<Binary>}, decode_bound<'de, A> = {T: Decode<'de, Binary, A>})]
-#[musli(mode = Text, bound = {T: Encode<Text>}, decode_bound<'de, A> = {T: Decode<'de, Text, A>})]
-pub enum ReadingOption<T> {
-    None,
-    Some(T),
-}
-
 /// The reading which this set of inflections belong to.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    Encode,
-    Decode,
-    ZeroCopy,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Encode, Decode,
 )]
-#[repr(C, packed)]
 pub struct Reading {
     /// Index of the kanji that the reading matches, if one is present.
     pub kanji: u8,

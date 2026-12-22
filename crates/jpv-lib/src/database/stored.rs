@@ -42,7 +42,6 @@ pub(super) struct IndexHeader {
     /// Kanjis by literal.
     pub(super) by_kanji_literal: swiss::MapRef<Ref<str>, u32>,
     pub(super) radicals: swiss::MapRef<Ref<str>, u32>,
-    pub(super) radicals_to_kanji: swiss::MapRef<Ref<str>, Ref<[u32]>>,
     pub(super) by_sequence: swiss::MapRef<u32, PhrasePos>,
     /// The offset of all phrases stored in the index.
     pub(super) phrases: Ref<[u32]>,

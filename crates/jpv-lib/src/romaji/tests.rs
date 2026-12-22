@@ -19,7 +19,6 @@ fn romanization() {
     macro_rules! test {
         (
             $((
-                $n:expr,
                 $hira:tt, $kata:tt,
                 $(w = $w:expr,)*
             ),)*
@@ -45,7 +44,6 @@ fn hiragana() {
     macro_rules! test {
         (
             $((
-                $n:expr,
                 $hira:tt, $kata:tt,
                 $(nih = $nih:expr,)?
                 $(w = $w:expr,)*
@@ -77,7 +75,6 @@ fn katakana() {
     macro_rules! test {
         (
             $((
-                $n:expr,
                 $hira:tt, $kata:tt,
                 $(nih = $nih:expr,)?
                 $(w = $w:expr,)*

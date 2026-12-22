@@ -11,30 +11,6 @@ mod tests;
 
 use std::array::from_fn;
 
-#[allow(unused)]
-macro_rules! hira {
-    () => {
-        '\u{3041}'..='\u{3096}' | '\u{3099}'..='\u{309f}'
-    }
-}
-
-#[allow(unused)]
-macro_rules! kana {
-    () => {
-        '\u{30a0}'..='\u{30ff}'
-    };
-}
-
-/// A transformation to perform.
-pub enum Transform {
-    /// Transform to hiragana.
-    Hiragana,
-    /// Transform to katakana.
-    Katakana,
-    /// Transform to romaji.
-    Romaji,
-}
-
 /// Split the input into segments which can be converted between scripts.
 ///
 /// A trailing `n` is left alone since it might be the start of a syllable which
@@ -181,7 +157,6 @@ fn syllable_len(input: &str) -> usize {
     macro_rules! implement_match {
         (
             $((
-                $n:expr,
                 $hira:tt, $kata:tt,
                 $(w = $w:tt,)*
             ),)*
@@ -253,7 +228,6 @@ impl<'a> Segment<'a> {
         macro_rules! implement_match {
             (
                 $((
-                    $n:expr,
                     $hira:tt, $kata:tt,
                     $(w = $w:expr,)*
                 ),)*
@@ -283,7 +257,6 @@ impl<'a> Segment<'a> {
         macro_rules! implement_match {
             (
                 $((
-                    $n:expr,
                     $hira:tt, $kata:tt,
                     $(w = $w:expr,)*
                 ),)*
@@ -315,7 +288,6 @@ impl<'a> Segment<'a> {
         macro_rules! implement_match {
             (
                 $((
-                    $n:expr,
                     $hira:tt, $kata:tt,
                     w = $w:expr,
                     $(w = $w2:expr,)*

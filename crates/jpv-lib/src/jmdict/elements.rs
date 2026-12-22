@@ -521,7 +521,7 @@ impl SourceLanguage<'_> {
                     f.field("lang", &field);
                 }
 
-                f.field("lang", &self.0.waseigo);
+                f.field("waseigo", &self.0.waseigo);
 
                 if let Some(field) = self.0.ty {
                     f.field("ty", &field);
