@@ -21,7 +21,7 @@ pub trait Reporter: Send + Sync {
     /// Report instrumenting progress.
     fn instrument_progress(&self, stride: usize);
 
-    /// Start instrumenting.
+    /// Stop instrumenting.
     fn instrument_end(&self, total: usize);
 }
 

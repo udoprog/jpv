@@ -53,13 +53,13 @@ fn get_hiragana(c: char) -> Option<Class> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Class {
-    // Upper hiragana.
+    // Full-size kana.
     U,
-    // Lower hiragana used for composite kana.
+    // Small kana used to build composite kana.
     L,
-    // Not hiragana (don't remember if there's another meaning).
+    // Marks and punctuation inside of the kana blocks.
     P,
-    // Not hiragana.
+    // Unassigned.
     X,
 }
 

@@ -1,4 +1,4 @@
-//! Helper to open paths as [`Data`].
+//! Open index files, memory mapped where supported.
 
 pub(crate) use self::r#impl::Data;
 

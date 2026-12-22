@@ -56,7 +56,7 @@ impl Dirs {
         self.project_dirs.data_dir().join(format!("{name}.index"))
     }
 
-    /// Get dictionary path.
+    /// Get the paths of all installed indexes.
     pub fn indexes(&self) -> Result<Vec<PathBuf>> {
         let mut indexes = Vec::new();
 

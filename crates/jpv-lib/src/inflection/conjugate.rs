@@ -1,4 +1,4 @@
-//! Module which performs verb inflection, based on a words class.
+//! Conjugation of verbs and adjectives, based on their word class.
 
 use fixed_map::Set;
 use musli::mode::{Binary, Text};
@@ -70,7 +70,7 @@ pub enum Kind {
     Adjective,
 }
 
-/// Try to conjugate the given entry as a verb.
+/// Conjugate every reading of the given entry which is a verb or an adjective.
 pub fn conjugate<'a>(entry: &Entry<'a>) -> Vec<(Reading, Inflections<'a>, Kind)> {
     let mut output = Vec::new();
 

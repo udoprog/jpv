@@ -50,7 +50,7 @@ pub(super) struct IndexHeader {
     pub(super) kanji: Ref<[u32]>,
 }
 
-/// Extra information about an index.
+/// What an entry was indexed by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, ZeroCopy)]
 #[repr(u8)]
 pub(super) enum Source {
@@ -58,7 +58,7 @@ pub(super) enum Source {
     Kanji { index: KanjiIndex },
     /// Indexed due to a phrase.
     Phrase { index: PhraseIndex },
-    /// Indexed to to a name.
+    /// Indexed due to a name.
     Name { index: NameIndex },
 }
 

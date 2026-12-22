@@ -278,12 +278,12 @@ pub enum Source {
         #[serde(flatten)]
         data: InflectionData,
     },
-    /// Indexed to to a name.
+    /// Indexed due to a name.
     Name { index: NameIndex },
 }
 
 impl Source {
-    /// Test if extra indicates an inflection.
+    /// Test if the source is an inflection.
     pub fn is_inflection(&self) -> bool {
         match self {
             Source::Inflection { .. } => true,
@@ -311,7 +311,7 @@ pub struct Id {
 }
 
 impl Id {
-    /// Get a unique key that identifiers the entry being pointed to.
+    /// Get a unique key that identifies the entry being pointed to.
     pub fn key(&self) -> Key {
         Key {
             index: self.index,
@@ -1004,17 +1004,16 @@ fn normalize_to_hiragana(input: &str) -> String {
     output
 }
 
-// A loaded index.
+/// A loaded index.
 pub struct Index {
     header: stored::IndexHeader,
     data: Data,
 }
 
 impl Index {
-    /// Construct a new database wrapper.
+    /// Open an index.
     ///
-    /// This returns `Ok(None)` if the database is incompatible with the current
-    /// version.
+    /// This fails if the index was built with an incompatible version.
     pub fn open(data: Data) -> Result<Self> {
         let buf = data.as_buf();
         let header = buf
@@ -1117,7 +1116,7 @@ impl Database {
         Ok(output)
     }
 
-    /// Convert a sequence to Id.
+    /// Get the ids of the entries with the given sequence.
     pub fn sequence_to_id(&self, sequence: u32) -> Result<Vec<Id>> {
         let mut output = Vec::new();
 
@@ -1137,7 +1136,7 @@ impl Database {
         Ok(output)
     }
 
-    /// Get all entries matching the given id.
+    /// Get the entry with the given id.
     pub fn entry_at(&self, id: Id) -> Result<Entry<'_>> {
         let i = self
             .indexes
@@ -1190,7 +1189,7 @@ impl Database {
         Ok(None)
     }
 
-    /// Get identifier by sequence.
+    /// Get the entry with the given sequence.
     pub fn sequence_to_entry(&self, sequence: u32) -> Result<Option<jmdict::Entry<'_>>> {
         for d in self.indexes.iter() {
             let Some(pos) = d
@@ -1250,7 +1249,7 @@ impl Database {
         Ok(output)
     }
 
-    /// Lookup any entries matching a custom filter.
+    /// Get the ids of every phrase and kanji.
     #[tracing::instrument(skip_all)]
     pub fn all(&self) -> Result<Vec<Id>> {
         let mut output = Vec::new();

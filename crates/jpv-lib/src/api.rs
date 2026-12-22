@@ -170,7 +170,7 @@ pub struct ListDirectoryResponse {
     pub places: Vec<Place>,
 }
 
-/// Missing OCR support.
+/// A link to where something can be installed from.
 #[derive(Debug, PartialEq, Eq, Encode, Decode)]
 pub struct InstallUrl {
     /// Title of the URL.
@@ -384,9 +384,9 @@ pub struct LogEntry<'a> {
     pub timestamp: u64,
     /// The target being logged.
     pub target: &'a str,
-    /// The level of the rebuild.
+    /// The level of the log entry.
     pub level: &'a str,
-    /// The rext of the rebuild.
+    /// The text of the log entry.
     pub text: &'a str,
 }
 

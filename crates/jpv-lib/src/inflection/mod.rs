@@ -153,7 +153,7 @@ impl Inflection {
         Self { form }
     }
 
-    // Construct an inflection with all options set.
+    /// Construct an inflection with every form set.
     pub fn all() -> Self {
         let mut form = Set::new();
 

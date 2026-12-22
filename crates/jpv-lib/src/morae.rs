@@ -1,6 +1,6 @@
 use crate::kana;
 
-/// Construct an iterator over morea in the given input.
+/// Construct an iterator over morae in the given input.
 pub fn iter(input: &str) -> Morae<'_> {
     Morae { input }
 }

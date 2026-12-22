@@ -6,7 +6,7 @@ use musli_zerocopy::{Error, OwnedBuf, Ref};
 /// sub-strings which are already registered.
 ///
 /// This achieves optimal string-reuse only if a collection of strings are
-/// provided in ascending byte sorted order.
+/// provided in descending byte sorted order.
 ///
 /// Since strings are compared lexicographically by their byte order by default,
 /// all you need to do is reverse sort a collection of strings:

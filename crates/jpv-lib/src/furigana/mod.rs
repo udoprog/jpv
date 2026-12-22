@@ -55,7 +55,7 @@ impl<'a> IntoIterator for Pair<'a> {
     }
 }
 
-/// An iterator over furigana groups.
+/// Text and its reading, which can be split into furigana groups.
 #[derive(Clone, Copy)]
 pub struct Furigana<'a> {
     kanji: &'a str,
@@ -174,7 +174,7 @@ fn is_kana(c: char) -> bool {
 pub enum FuriganaGroup<'a> {
     /// Kanji with associated kana, such as `私[わたし]`.
     Kanji(&'a str, &'a str),
-    /// Literal kana, such as 'する`.
+    /// Literal kana, such as `する`.
     Kana(&'a str),
 }
 
@@ -253,9 +253,6 @@ fn reverse_find<'a>(
 }
 
 /// Analyze the given inputs as furigana.
-///
-/// This is more accurate than [`Furigana`], but allocates and requires that the
-/// inputs are contiguous strings.
 fn furigana<'a>(
     kanji: &'a str,
     reading: &'a str,

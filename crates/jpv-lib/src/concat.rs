@@ -16,7 +16,7 @@ impl<const N: usize> Default for Concat<'_, N> {
 }
 
 impl<'a, const N: usize> Concat<'a, N> {
-    /// Concatenate the given strings together into a single composite string.
+    /// Construct a composite string starting with the given string.
     pub const fn new(string: &str) -> Concat<'_, N> {
         let mut this = Concat {
             storage: [""; N],
@@ -31,7 +31,7 @@ impl<'a, const N: usize> Concat<'a, N> {
         this
     }
 
-    /// Concatenate the given strings together into a single composite string.
+    /// Construct an empty composite string.
     pub const fn empty() -> Concat<'a, N> {
         Concat {
             storage: [""; N],

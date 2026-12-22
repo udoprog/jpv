@@ -78,7 +78,7 @@ pub enum IndexFormat {
 }
 
 impl IndexFormat {
-    /// Get an interator over all supported index formats.
+    /// Get an iterator over all supported index formats.
     pub fn all() -> impl IntoIterator<Item = Self> {
         [
             Self::Jmdict,
@@ -222,7 +222,7 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 #[musli(mode = Text, name_all = "kebab-case")]
 pub struct Config {
-    /// Enabled indexes.
+    /// Indexes by identifier, both enabled and disabled.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[musli(default, skip_encoding_if = BTreeMap::is_empty)]
     pub indexes: BTreeMap<String, ConfigIndex>,

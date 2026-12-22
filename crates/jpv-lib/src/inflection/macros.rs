@@ -1,4 +1,4 @@
-//! Macros to construct conjugations.
+//! Conjugation tables, and the macro to construct an inflection.
 
 use crate::inflection::godan::Godan;
 use crate::inflection::Form;
