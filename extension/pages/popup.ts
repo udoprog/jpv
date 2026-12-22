@@ -1,6 +1,6 @@
-import { DomainSettings } from '../lib/lib.js';
-import * as lib from '../lib/lib.js';
-import * as compat from '../lib/compat.js';
+import type { DomainSettings } from '../lib/lib.ts';
+import * as lib from '../lib/lib.ts';
+import * as compat from '../lib/compat.ts';
 
 const B = compat.getBrowser();
 
@@ -13,44 +13,37 @@ interface Elements {
     unavailable: HTMLDivElement;
 }
 
-function setupToggle(elements: Elements, available: boolean, host: string, setting: DomainSettings) {
-    if (available) {
-        elements.select.addEventListener('change', e => {
-            setting.select = elements.select.checked;
-            lib.saveDomainSettings(host, setting);
-        });
-    }
+function setupToggles(elements: Elements, host: string, setting: DomainSettings) {
+    let save = async () => {
+        updateState(elements, setting);
 
-    if (available) {
-        elements.power.addEventListener('click', async () => {
-            setting.enabled = !setting.enabled;
-            lib.saveDomainSettings(host, setting);
-            updateState(elements, available, setting);
-        });
-    }
+        try {
+            await lib.saveDomainSettings(host, setting);
+        } catch (e) {
+            console.error('failed to save settings', e);
+        }
+    };
 
-    elements.select.checked = setting.select;
-    updateState(elements, available, setting);
+    elements.select.addEventListener('change', async () => {
+        setting.select = elements.select.checked;
+        await save();
+    });
+
+    elements.power.addEventListener('click', async () => {
+        setting.enabled = !setting.enabled;
+        await save();
+    });
+
+    elements.power.classList.add('clickable');
+    updateState(elements, setting);
 }
 
-function updateState(elements: Elements, available: boolean, setting: DomainSettings) {
-    if (setting.enabled && available) {
-        elements.power.classList.add('active');
-        elements.hint.classList.add('active');
-        elements.status.textContent = 'enabled';
-        elements.select.disabled = false;
-    } else {
-        elements.power.classList.remove('active');
-        elements.hint.classList.remove('active');
-        elements.status.textContent = 'disabled';
-        elements.select.disabled = true;
-    }
-
-    if (available) {
-        elements.unavailable.classList.remove('active');
-    } else {
-        elements.unavailable.classList.add('active');
-    }
+function updateState(elements: Elements, setting: DomainSettings) {
+    elements.power.classList.toggle('active', setting.enabled);
+    elements.hint.classList.toggle('active', setting.enabled);
+    elements.status.textContent = setting.enabled ? 'enabled' : 'disabled';
+    elements.select.checked = setting.select;
+    elements.select.disabled = !setting.enabled;
 }
 
 async function setup() {
@@ -62,19 +55,9 @@ async function setup() {
 
     let [tab] = tabs;
 
-    if (tab.url === undefined) {
-        return;
-    }
+    let host = lib.supportedHost(tab.url);
 
-    let url;
-
-    try {
-        url = new URL(tab.url);
-    } catch (e) {
-        return;
-    }
-
-    if (!url.host) {
+    if (host === null) {
         return;
     }
 
@@ -87,11 +70,12 @@ async function setup() {
         unavailable: document.getElementById('unavailable') as HTMLDivElement,
     } as Elements;
 
+    elements.domain.textContent = host || 'local files';
+    setupToggles(elements, host, await lib.loadDomainSetting(host));
+
+    // Last, since it can take a while and the toggles don't depend on it.
     let available = await lib.checkAvailable();
-    elements.power.classList.add('clickable');
-    elements.domain.textContent = url.host;
-    let setting = await lib.loadDomainSetting(url.host);
-    setupToggle(elements, available, url.host, setting);
+    elements.unavailable.classList.toggle('active', !available);
 }
 
 window.addEventListener('load', () => {

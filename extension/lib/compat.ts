@@ -47,7 +47,7 @@ export interface Browser {
     setIcon(details: { tabId?: number, path: { [key: string]: string } }): Promise<void>;
 
     /**
-     * Get a tab.
+     * Get a tab, which fails if it has been closed.
      */
     tabsGet(tabId: number): Promise<Tab>;
 
@@ -90,7 +90,7 @@ export function getBrowser(): Browser {
                 return chrome.action.setIcon(key);
             },
             tabsGet: (tabId) => {
-                return new Promise((resolve) => chrome.tabs.get(tabId, resolve));
+                return chrome.tabs.get(tabId);
             },
             tabsQuery: (query) => {
                 return new Promise((resolve) => chrome.tabs.query(query, resolve));

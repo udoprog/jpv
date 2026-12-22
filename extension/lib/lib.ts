@@ -1,4 +1,4 @@
-import * as compat from './compat.js';
+import * as compat from './compat.ts';
 
 // domain-specific settings.
 const DEFAULT_ENABLED: boolean = true;
@@ -10,6 +10,18 @@ const DEFAULT_DEBUG: boolean = false;
 const DEFAULT_WIDTH = 400;
 const DEFAULT_HEIGHT = 600;
 const DEFAULT_MARGIN = 10;
+
+export type NumberSetting = 'port' | 'width' | 'height' | 'margin';
+
+/**
+ * The inclusive bounds of the numerical settings.
+ */
+export const NUMBER_BOUNDS: Record<NumberSetting, { min: number, max: number }> = {
+    port: { min: 1, max: 65535 },
+    width: { min: 100, max: 10000 },
+    height: { min: 100, max: 10000 },
+    margin: { min: 0, max: 1000 },
+};
 
 const S = compat.getStorage();
 
@@ -53,16 +65,28 @@ function toBoolean(data: any, key: string, defaultValue: boolean): void {
     }
 }
 
-function toNumber(data: any, key: string, defaultValue: number): void {
-    if (data[key] === undefined) {
-        data[key] = defaultValue;
-    } else if (typeof data[key] === 'string') {
-        data[key] = parseInt(data[key]);
-    } else if (typeof data[key] === 'number') {
-        data[key] = data[key];
-    } else {
-        data[key] = defaultValue;
+function toNumber(data: any, key: NumberSetting, defaultValue: number): void {
+    let value = data[key];
+
+    if (typeof value === 'string') {
+        value = parseNumberSetting(key, value);
     }
+
+    data[key] = isValidNumber(key, value) ? value : defaultValue;
+}
+
+function isValidNumber(key: NumberSetting, value: any): value is number {
+    let { min, max } = NUMBER_BOUNDS[key];
+    return Number.isInteger(value) && value >= min && value <= max;
+}
+
+/**
+ * Parse what was entered for a numerical setting, giving `null` unless it is a
+ * whole number within the bounds of the setting.
+ */
+export function parseNumberSetting(key: NumberSetting, input: string): number | null {
+    let value = input.trim() === '' ? NaN : Number(input);
+    return isValidNumber(key, value) ? value : null;
 }
 
 /**
@@ -71,7 +95,7 @@ function toNumber(data: any, key: string, defaultValue: number): void {
 export function toSettings(data?: any): Settings {
     data = Object.assign({}, data || {});
     toNumber(data, 'port', DEFAULT_PORT);
-    toBoolean(data, 'debug', false);
+    toBoolean(data, 'debug', DEFAULT_DEBUG);
     toNumber(data, 'width', DEFAULT_WIDTH);
     toNumber(data, 'height', DEFAULT_HEIGHT);
     toNumber(data, 'margin', DEFAULT_MARGIN);
@@ -96,11 +120,26 @@ export function toDomainSettings(data?: any): DomainSettings {
     return data as DomainSettings;
 }
 
-export async function loadDomainSetting(host: string): Promise<DomainSettings> {
-    if (!host) {
-        return toDomainSettings();
+/**
+ * Get the host which the settings of a page are stored under, or `null` if the
+ * extension doesn't run there.
+ *
+ * Local files have an empty host, so they share their settings.
+ */
+export function supportedHost(url: string | undefined): string | null {
+    if (url === undefined) {
+        return null;
     }
 
+    try {
+        let { protocol, host } = new URL(url);
+        return ['http:', 'https:', 'file:'].includes(protocol) ? host : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+export async function loadDomainSetting(host: string): Promise<DomainSettings> {
     let objects = await S.storageGet(`domain/${host}`);
     return toDomainSettings(objects[`domain/${host}`] || {});
 }

@@ -49,11 +49,14 @@ jpv-$(VERSION).zip: ${BUILD}
 jpv-$(VERSION).xpi: ${BUILD}
 	zip -1 $@ $?
 
-SOURCES := Makefile README.md tsconfig.json manifest.json package.json package-lock.json
+SOURCES := Makefile README.md tsconfig.json rollup.config.js manifest.json package.json package-lock.json
 SOURCES += content_scripts/*.ts content_scripts/index.css
 SOURCES += pages/*.ts pages/*.css pages/*.html
 SOURCES += background/*.ts
 SOURCES += lib/*.ts
+SOURCES += tests/*.ts
+SOURCES += manifests/*.json
+SOURCES += graphics/*.png
 SOURCES += $(ICONS)
 
 jpv-$(VERSION)-source.zip: ${SOURCES}

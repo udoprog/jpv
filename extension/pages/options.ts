@@ -1,5 +1,7 @@
-import { Settings } from "../lib/lib";
-import * as lib from "../lib/lib";
+import type { NumberSetting, Settings } from '../lib/lib.ts';
+import * as lib from '../lib/lib.ts';
+
+const NUMBERS: NumberSetting[] = ['port', 'width', 'height', 'margin'];
 
 let defaultSettings = lib.toSettings();
 
@@ -12,41 +14,43 @@ interface Elements {
     reset: HTMLButtonElement;
 }
 
-function setupToggle(elements: Elements, settings: Settings) {
-    elements.debug.addEventListener('change', e => {
+function setupInputs(elements: Elements, settings: Settings) {
+    let save = async () => {
+        updateFromSettings(elements, settings);
+
+        try {
+            await lib.saveSettings(settings);
+        } catch (e) {
+            console.error('failed to save settings', e);
+        }
+    };
+
+    elements.debug.addEventListener('change', async () => {
         settings.debug = elements.debug.checked;
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
+        await save();
     });
 
-    elements.port.addEventListener('change', e => {
-        settings.port = parseInt(elements.port.value);
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
-    });
+    for (let key of NUMBERS) {
+        let { min, max } = lib.NUMBER_BOUNDS[key];
+        elements[key].min = min.toString();
+        elements[key].max = max.toString();
 
-    elements.width.addEventListener('change', e => {
-        settings.width = parseInt(elements.width.value);
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
-    });
+        elements[key].addEventListener('change', async () => {
+            let value = lib.parseNumberSetting(key, elements[key].value);
 
-    elements.height.addEventListener('change', e => {
-        settings.height = parseInt(elements.height.value);
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
-    });
+            if (value === null) {
+                updateFromSettings(elements, settings);
+                return;
+            }
 
-    elements.margin.addEventListener('change', e => {
-        settings.margin = parseInt(elements.margin.value);
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
-    });
+            settings[key] = value;
+            await save();
+        });
+    }
 
-    elements.reset.addEventListener('click', e => {
-        let settings = lib.toSettings();
-        lib.saveSettings(settings);
-        updateFromSettings(elements, settings);
+    elements.reset.addEventListener('click', async () => {
+        Object.assign(settings, defaultSettings);
+        await save();
     });
 }
 
@@ -54,17 +58,10 @@ function updateFromSettings(elements: Elements, settings: Settings) {
     elements.debug.disabled = false;
     elements.debug.checked = settings.debug;
 
-    elements.port.disabled = false;
-    elements.port.value = settings.port.toString();
-
-    elements.width.disabled = false;
-    elements.width.value = settings.width.toString();
-
-    elements.height.disabled = false;
-    elements.height.value = settings.height.toString();
-
-    elements.margin.disabled = false;
-    elements.margin.value = settings.margin.toString();
+    for (let key of NUMBERS) {
+        elements[key].disabled = false;
+        elements[key].value = settings[key].toString();
+    }
 
     elements.reset.disabled = lib.settingsEqual(settings, defaultSettings);
 }
@@ -81,7 +78,7 @@ async function setup() {
 
     let settings = await lib.loadSettings();
     updateFromSettings(elements, settings);
-    setupToggle(elements, settings);
+    setupInputs(elements, settings);
 }
 
 setup();

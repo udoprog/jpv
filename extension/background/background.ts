@@ -1,6 +1,7 @@
-import { StorageChange, Tab } from '../lib/compat.js';
-import * as compat from '../lib/compat.js';
-import { DomainSettings, loadDomainSetting, toDomainSettings } from '../lib/lib.js';
+import type { StorageChange, Tab } from '../lib/compat.ts';
+import * as compat from '../lib/compat.ts';
+import type { DomainSettings } from '../lib/lib.ts';
+import { loadDomainSetting, supportedHost, toDomainSettings } from '../lib/lib.ts';
 
 const B = compat.getBrowser();
 const S = compat.getStorage();
@@ -19,78 +20,81 @@ function makeIcon(name: string): {[key: string]: string} {
 const ICON = makeIcon('jpv');
 const ICON_DISABLED = makeIcon('jpv-disabled');
 
+const DOMAIN_PREFIX = 'domain/';
+
 B.onTabUpdated.addListener(async (_tabId, _change, tab) => {
     await updateTab(tab);
 });
 
 B.onTabActivated.addListener(async ({tabId}) => {
-    let tab = await B.tabsGet(tabId);
+    let tab;
+
+    try {
+        tab = await B.tabsGet(tabId);
+    } catch (e) {
+        console.debug('tab is gone', tabId, e);
+        return;
+    }
+
     await updateTab(tab);
 });
 
 B.onInstalled.addListener(async () => {
-    let tabs = await B.tabsQuery({ active: true });
-
-    for (let tab of tabs) {
+    for (let tab of await activeTabs()) {
         await updateTab(tab);
     }
 });
 
 S.onStorageChanged.addListener(async (changes: {[key: string]: StorageChange}) => {
-    for (let key of Object.keys(changes)) {
-        if (!key.startsWith('domain/')) {
+    for (let [key, { newValue }] of Object.entries(changes)) {
+        if (!key.startsWith(DOMAIN_PREFIX)) {
             continue;
         }
 
-        let { newValue } = changes[key];
+        let host = key.slice(DOMAIN_PREFIX.length);
         let setting = toDomainSettings(newValue);
 
-        let [_, host] = key.split('/', 2);
-        let tabs = await B.tabsQuery({ active: true });
-
-        for (let tab of tabs) {
-            if (!tab.url) {
-                continue;
+        for (let tab of await activeTabs()) {
+            if (supportedHost(tab.url) === host) {
+                await updateIcon(tab, setting);
             }
-
-            let url;
-
-            try {
-                url = new URL(tab.url);
-            } catch (e) {
-                continue;
-            }
-
-            if (url.host !== host) {
-                continue;
-            }
-
-            updateIcon(tab, setting);
         }
     }
 });
 
+async function activeTabs(): Promise<Tab[]> {
+    try {
+        return await B.tabsQuery({ active: true });
+    } catch (e) {
+        console.warn('failed to list tabs', e);
+        return [];
+    }
+}
+
 async function updateTab(tab: Tab) {
-    if (tab.url === undefined) {
+    let host = supportedHost(tab.url);
+
+    if (host === null) {
         return;
     }
 
-    let url;
+    let setting;
 
     try {
-        url = new URL(tab.url);
+        setting = await loadDomainSetting(host);
     } catch (e) {
+        console.warn('failed to load settings', host, e);
         return;
     }
 
-    let setting = await loadDomainSetting(url.host);
     await updateIcon(tab, setting);
 }
 
 async function updateIcon(tab: Tab, setting: DomainSettings) {
-    if (setting.enabled) {
-        await B.setIcon({ tabId: tab.id, path: ICON });
-    } else {
-        await B.setIcon({ tabId: tab.id, path: ICON_DISABLED });
+    try {
+        await B.setIcon({ tabId: tab.id, path: setting.enabled ? ICON : ICON_DISABLED });
+    } catch (e) {
+        // The tab might have been closed in the meantime.
+        console.debug('failed to set icon', tab.id, e);
     }
 }
