@@ -7,7 +7,7 @@ dictionary lookups.
 
 Building depends on:
 * `make`.
-* A recent version of `node`.
+* `node` 22.22 or later.
 * ImageMagick (`convert`) for the icons, and `zip` for the packages.
 * An operating system that can run all of those or WSL.
 

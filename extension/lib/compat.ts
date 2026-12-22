@@ -116,7 +116,7 @@ export function getStorage(): Storage {
     if (typeof chrome !== 'undefined') {
         return {
             storageGet: (key) => {
-                return new Promise((resolve) => chrome.storage.sync.get(key, resolve));
+                return new Promise((resolve) => chrome.storage.sync.get<{ [key: string]: any; }>(key, resolve));
             },
             storageSet: (data) => {
                 return new Promise((resolve) => chrome.storage.sync.set(data, resolve));
