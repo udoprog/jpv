@@ -73,8 +73,6 @@ pub(crate) enum Message {
     RebuildingDatabase,
     #[message("Re-opening database")]
     ReopeningDatabase,
-    #[message("Opening {0}")]
-    OpeningIndex(PathBuf),
     #[message("Reading dictionary")]
     ReadingDictionary,
     #[message("Reading multilingual glosses")]
@@ -750,8 +748,11 @@ pub(crate) async fn build(
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).context(Message::OpeningIndex(download.index_path.to_path_buf()));
+        Err(error) => {
+            tracing::warn!(
+                "Rebuilding since exists, but could not open: {error}: {}",
+                download.index_path.display()
+            );
         }
     }
 
@@ -1160,6 +1161,36 @@ pub(crate) mod tests {
 
         let parent = download.index_path.parent().unwrap();
         assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn rebuilds_unreadable_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::in_root(dir.path());
+        let download = kradfile(dir.path());
+
+        let cancel = Cancel::default();
+
+        let build = || build(Arc::new(EmptyReporter), &cancel, &dirs, &download, false);
+
+        assert!(build().await.unwrap());
+        let built = std::fs::read(&download.index_path).unwrap();
+
+        // Empty, and with a name which is not UTF-8.
+        let mut renamed = built.clone();
+        let at = renamed
+            .windows(8)
+            .position(|w| w == b"kradfile")
+            .expect("name");
+        renamed[at] = 0xff;
+
+        for damaged in [Vec::new(), renamed] {
+            std::fs::write(&download.index_path, damaged).unwrap();
+            assert!(build().await.unwrap());
+            assert_eq!(std::fs::read(&download.index_path).unwrap(), built);
+        }
+
+        assert!(!build().await.unwrap());
     }
 
     fn config() -> Config {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::Result;
 
 use crate::config::Config;
+use crate::data::open_from_args;
+use crate::dirs::Dirs;
 use crate::inflection::{Inflection, Reading};
 use crate::reporter::EmptyReporter;
 use crate::token::Token;
@@ -855,5 +858,49 @@ fn analyze_uses_best_entry() -> Result<()> {
     assert_eq!(analyzed.len(), 2);
     assert_eq!(analyzed[0], (best, "はし"));
     assert_eq!(analyzed[1].1, "は");
+    Ok(())
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One damaged index must not keep the others from being used.
+#[test]
+fn damaged_installed_indexes_are_skipped() -> Result<()> {
+    let root =
+        TempDir(std::env::temp_dir().join(format!("jpv-lib-test-{}-damaged", std::process::id())));
+    let dirs = Dirs::in_root(&root.0);
+
+    let input = Input::Jmdict {
+        jmdict: JMDICT,
+        glosses: None,
+    };
+    let good = build(&EmptyReporter, &Token::default(), "jmdict", input)?;
+    let good = good.as_slice();
+
+    // A name which is not UTF-8.
+    let mut renamed = good.to_vec();
+    let at = good.windows(6).position(|w| w == b"jmdict").expect("name");
+    renamed[at] = 0xff;
+
+    let empty_path = dirs.index_path("empty");
+    fs::create_dir_all(empty_path.parent().expect("parent"))?;
+    fs::write(&empty_path, [])?;
+    fs::write(dirs.index_path("truncated"), &good[..16])?;
+    fs::write(dirs.index_path("renamed"), &renamed)?;
+    fs::write(dirs.index_path("jmdict"), good)?;
+
+    let config = Config::default();
+    let db = Database::open(open_from_args(&[], &dirs)?, &config)?;
+    assert_eq!(db.installed()?, HashSet::from(["jmdict".to_owned()]));
+    assert_eq!(db.search("猫")?.phrases.len(), 1);
+
+    // An index which was asked for has to open.
+    assert!(open_from_args(&[dirs.index_path("missing")], &dirs).is_err());
     Ok(())
 }

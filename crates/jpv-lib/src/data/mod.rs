@@ -41,23 +41,29 @@ enum Source {
     Io(io::Error),
 }
 
-/// Open a database using the default method based on current arguments and directories.
+/// Open the given `indexes`, or the installed ones if there are none.
+///
+/// An installed index which can't be opened is logged and skipped, while one
+/// in `indexes` is an error.
 pub fn open_from_args(indexes: &[PathBuf], dirs: &Dirs) -> Result<Vec<(Data, Location)>, Error> {
-    let found;
-
-    let paths = match indexes {
-        [] => {
-            found = dirs.indexes().context(Message::FindingIndexes)?;
-            &found[..]
-        }
-        rest => rest,
-    };
-
     let mut output = Vec::new();
 
-    for path in paths {
-        let data = r#impl::open(path).with_context(|| Message::Opening(path.clone()))?;
-        output.push((data, Location::Path(path.as_path().into())));
+    if !indexes.is_empty() {
+        for path in indexes {
+            let data = open(path).with_context(|| Message::Opening(path.clone()))?;
+            output.push((data, Location::Path(path.as_path().into())));
+        }
+
+        return Ok(output);
+    }
+
+    for path in dirs.indexes().context(Message::FindingIndexes)? {
+        match open(&path) {
+            Ok(data) => output.push((data, Location::Path(path.into()))),
+            Err(error) => {
+                log::error!("Failed to open index {}: {error}", path.display());
+            }
+        }
     }
 
     Ok(output)

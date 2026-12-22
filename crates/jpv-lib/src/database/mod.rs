@@ -1101,7 +1101,8 @@ pub struct Index {
 impl Index {
     /// Open an index.
     ///
-    /// This fails if the index was built with an incompatible version.
+    /// This fails if the index was built with an incompatible version, or its
+    /// header or name can't be read.
     pub fn open(data: Data) -> Result<Self> {
         let buf = data.as_buf();
         let header = buf
@@ -1117,7 +1118,9 @@ impl Index {
         }
 
         let header = *buf.load(header.index).context(Message::Loading)?;
-        Ok(Self { header, data })
+        let index = Self { header, data };
+        index.name()?;
+        Ok(index)
     }
 
     /// Load the name of the index.

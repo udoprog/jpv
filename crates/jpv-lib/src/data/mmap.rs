@@ -2,11 +2,11 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 
-use memmap::MmapOptions;
+use memmap2::MmapOptions;
 use musli_zerocopy::Buf;
 
 pub struct Data {
-    map: memmap::Mmap,
+    map: memmap2::Mmap,
 }
 
 impl Data {
