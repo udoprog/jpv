@@ -125,7 +125,8 @@ jobs:
         path: dist
 
   publish:
-    permissions: write-all
+    permissions:
+      contents: write
     needs: [fedora, archive, windows]
     runs-on: ubuntu-latest
     steps:

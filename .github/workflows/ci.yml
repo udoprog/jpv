@@ -27,18 +27,23 @@ jobs:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.95
     - run: cargo build --workspace --lib
+    - run: cargo build -p jpv
 
   test:
     runs-on: ${{matrix.os}}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
+    - run: sudo apt-get update && sudo apt-get install --yes libglib2.0-dev
+      if: runner.os == 'Linux'
     - run: cargo test --workspace --all-targets
     - run: cargo test --workspace --doc
+    - run: cargo test -p jpv --all-targets --features gnome,wayland
+      if: runner.os == 'Linux'
 
   clippy:
     runs-on: ubuntu-latest
@@ -47,7 +52,9 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
+    - run: sudo apt-get update && sudo apt-get install --yes libglib2.0-dev
     - run: cargo clippy --workspace
+    - run: cargo clippy -p jpv --all-targets --features gnome,wayland
 
   web:
     runs-on: ubuntu-latest
@@ -61,6 +68,22 @@ jobs:
     - run: trug build --release
     - run: trug check
     - run: cargo clippy -p web --target wasm32-unknown-unknown
+    - run: cargo build -p jpv --features bundle
+
+  extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - run: npm ci
+    - run: npm test
+    - run: npm run build
+    - run: npx tsc --noEmit
 
   rustfmt:
     runs-on: ubuntu-latest
