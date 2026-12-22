@@ -52,6 +52,8 @@ enum Message {
     ExpectedBoolean(String),
     #[message("Bad boolean: {0}")]
     BadBoolean(u32),
+    #[message("Setting clipboard capture")]
+    SettingCaptureClipboard,
     #[message("Unsupported: {interface}.{member}")]
     Unsupported { interface: String, member: String },
 }
@@ -59,6 +61,7 @@ enum Message {
 #[derive(Debug, because::Source)]
 enum Source {
     Dbus(tokio_dbus::Error),
+    Background(crate::background::Error),
 }
 
 const NAME: &str = "se.tedro.JapaneseDictionary";
@@ -227,7 +230,18 @@ impl Start for DbusStart {
                         if let MessageKind::MethodCall { path, member } = message.kind() {
                             self.buf.body.clear();
 
-                            let (ret, action) = match handle_method_call(&mut state, path, member, &message, &mut self.buf.body, &mut self.buf.send) {
+                            let result = match handle_method_call(&mut state, path, member, &message, &mut self.buf.body, &mut self.buf.send) {
+                                Ok((m, Some(Action::SetCaptureClipboard(capture)))) => {
+                                    background
+                                        .set_capture_clipboard(capture)
+                                        .await
+                                        .context(Message::SettingCaptureClipboard)
+                                        .map(|()| (m, None))
+                                }
+                                result => result,
+                            };
+
+                            let (ret, action) = match result {
                                 Ok((m, action)) => (m, action),
                                 Err(error) => {
                                     tracing::error!("{error:#}");
@@ -241,21 +255,9 @@ impl Start for DbusStart {
                             tracing::trace!(?ret);
                             self.buf.send.write_message(ret).context(Message::Sending)?;
 
-                            if let Some(action) = action {
-                                match action {
-                                    Action::Shutdown => {
-                                        self.c.flush(&mut self.buf).await.context(Message::Sending)?;
-                                        return Ok(());
-                                    }
-                                    Action::SetCaptureClipboard(capture) => {
-                                        // The reply goes out once this is
-                                        // done, so a failure to save is only
-                                        // logged.
-                                        if let Err(error) = background.set_capture_clipboard(capture).await {
-                                            tracing::error!("Setting clipboard capture: {error:#}");
-                                        }
-                                    }
-                                }
+                            if let Some(Action::Shutdown) = action {
+                                self.c.flush(&mut self.buf).await.context(Message::Sending)?;
+                                return Ok(());
                             }
                         }
                     }

@@ -16,6 +16,7 @@ use self::json::Json;
 pub(crate) use self::r#impl::{BIND, PORT};
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -33,6 +34,7 @@ use lib::api;
 use lib::config::Config;
 use lib::database;
 use musli::Encode;
+use serde::Serialize;
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -290,9 +292,21 @@ async fn version() -> RequestResult<Json<VersionResponse>> {
     }))
 }
 
+/// The configuration as it is saved, which can be posted back unchanged.
+#[derive(Serialize)]
+struct ConfigResponse {
+    #[serde(flatten)]
+    config: Config,
+    /// Indexes being built.
+    installing: BTreeSet<String>,
+}
+
 /// Read the current service configuration.
-async fn config(Extension(bg): Extension<Background>) -> RequestResult<Json<Config>> {
-    Ok(Json(bg.config()))
+async fn config(Extension(bg): Extension<Background>) -> axum::Json<ConfigResponse> {
+    axum::Json(ConfigResponse {
+        config: bg.config(),
+        installing: bg.installing(),
+    })
 }
 
 /// Update the current service configuration.
@@ -351,5 +365,42 @@ impl IntoResponse for RequestError {
         let mut response = Response::new(Body::from(bytes));
         *response.status_mut() = self.status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use axum::response::IntoResponse;
+    use axum::Extension;
+    use lib::config::Config;
+
+    use crate::background::tests::service;
+    use crate::tasks::{TaskName, Tasks};
+
+    #[tokio::test]
+    async fn config_can_be_posted_back() {
+        let mut config = Config {
+            capture_clipboard: true,
+            ..Config::default()
+        };
+        config.indexes.get_mut("jmdict").unwrap().path = Some("/JMdict_e.gz".to_owned());
+
+        let dir = tempfile::tempdir().unwrap();
+        let (background, _state, _receiver) = service(dir.path(), config.clone());
+
+        let mut tasks = Tasks::new();
+        let (_shutdown, completion) = tasks.unique_task(TaskName::Build("jmdict".into())).unwrap();
+        background.start_task(&completion, 1);
+
+        let response = super::config(Extension(background)).await.into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        let value = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+        assert_eq!(value["installing"], serde_json::json!(["jmdict"]));
+        assert_eq!(value["indexes"]["jmdict"]["format"], "jmdict");
+
+        let axum::Json(posted) = axum::Json::<Config>::from_bytes(&body).unwrap();
+        assert_eq!(posted, config);
     }
 }

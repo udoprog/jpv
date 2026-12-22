@@ -117,7 +117,6 @@ impl IndexFormat {
                 gloss_url: Some(JMDICT_GLOSS_URL.to_owned()),
                 path: None,
                 enabled,
-                installing: false,
                 description: Some(JMDICT_DESCRIPTION.to_owned()),
                 help: Some(JMDICT_HELP.to_owned()),
             },
@@ -127,7 +126,6 @@ impl IndexFormat {
                 gloss_url: None,
                 path: None,
                 enabled,
-                installing: false,
                 description: Some(JMNEDICT_DESCRIPTION.to_owned()),
                 help: Some(JMNEDICT_HELP.to_owned()),
             },
@@ -137,7 +135,6 @@ impl IndexFormat {
                 gloss_url: None,
                 path: None,
                 enabled,
-                installing: false,
                 description: Some(KANJIDIC2_DESCRIPTION.to_owned()),
                 help: Some(KANJIDIC2_HELP.to_owned()),
             },
@@ -147,7 +144,6 @@ impl IndexFormat {
                 gloss_url: None,
                 path: None,
                 enabled,
-                installing: false,
                 description: Some(KRADFILE_DESCRIPTION.to_owned()),
                 help: Some(KRADFILE_HELP.to_owned()),
             },
@@ -187,9 +183,6 @@ pub struct ConfigIndex {
     #[musli(default, skip_encoding_if = Option::is_none)]
     pub path: Option<String>,
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    #[musli(default, skip_encoding_if = is_false)]
-    pub installing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[musli(default, skip_encoding_if = Option::is_none)]
     pub description: Option<String>,
@@ -291,25 +284,7 @@ impl Config {
             return false;
         };
 
-        index.enabled && !index.installing
-    }
-
-    /// Test if the given index is installing.
-    pub fn is_installing(&self, id: &str) -> bool {
-        let Some(index) = self.indexes.get(id) else {
-            return false;
-        };
-
-        index.installing
-    }
-
-    /// Set installing.
-    pub fn set_installing(&mut self, id: &str, installing: bool) {
-        let Some(index) = self.indexes.get_mut(id) else {
-            return;
-        };
-
-        index.installing = installing;
+        index.enabled
     }
 }
 
@@ -326,5 +301,28 @@ impl Default for Config {
             ocr: true,
             capture_clipboard: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, IndexFormat};
+
+    #[test]
+    fn ignores_saved_installing() {
+        let config = toml::from_str::<Config>(
+            r#"
+            [indexes.kradfile]
+            format = "kradfile"
+            url = "http://example.com/kradfile.gz"
+            enabled = true
+            installing = true
+            "#,
+        )
+        .unwrap();
+
+        assert!(config.is_enabled("kradfile"));
+        assert_eq!(config.indexes["kradfile"].format, IndexFormat::Kradfile);
+        assert!(!toml::to_string(&config).unwrap().contains("installing"));
     }
 }

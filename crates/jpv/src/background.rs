@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::str::{self, Utf8Error};
@@ -352,6 +352,15 @@ impl Background {
         self.lock_tasks().progress.values().cloned().collect()
     }
 
+    /// Identifiers of the indexes being built.
+    pub(crate) fn installing(&self) -> BTreeSet<String> {
+        self.lock_tasks()
+            .progress
+            .keys()
+            .map(|TaskName::Build(id)| id.clone())
+            .collect()
+    }
+
     fn lock_tasks(&self) -> MutexGuard<'_, BackgroundTasks> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -394,15 +403,14 @@ impl Background {
             return;
         };
 
-        let TaskName::Build(id) = name;
-        let mut config = self.config();
-        config.set_installing(id, false);
+        // Removed first, since what is being built is left out of the database.
+        let task = self.lock_tasks().progress.remove(name);
 
-        if let Err(error) = self.publish(config, args, state).await {
+        if let Err(error) = self.publish(self.config(), args, state).await {
             error.log();
         }
 
-        let Some(task) = self.lock_tasks().progress.remove(name) else {
+        let Some(task) = task else {
             return;
         };
 
@@ -414,13 +422,20 @@ impl Background {
             }));
     }
 
-    /// Publish `config` and the database opened for it. If that fails to open,
-    /// the previous database stays in use.
+    /// Publish `config` and the database opened for it, without the indexes
+    /// which are being built. If that fails to open, the previous database
+    /// stays in use.
     async fn publish(&self, config: Config, args: &Args, state: &State) -> Result<()> {
         let opened = tokio::task::spawn_blocking({
             let shared = self.shared.clone();
             let indexes = args.index.clone();
-            let config = config.clone();
+            let mut config = config.clone();
+
+            for id in self.installing() {
+                if let Some(index) = config.indexes.get_mut(&id) {
+                    index.enabled = false;
+                }
+            }
 
             move || {
                 let indexes = data::open_from_args(&indexes, &shared.dirs)
@@ -443,15 +458,12 @@ impl Background {
         result
     }
 
-    /// Save `config` and start using it. Failures are only logged.
-    async fn save_config(&self, config: Config, args: &Args, state: &State) {
-        if let Err(error) = self
-            .write_config(config.clone())
+    /// Save `config` and start using it. If it cannot be saved, the previous
+    /// one stays in use.
+    async fn save_config(&self, config: Config, args: &Args, state: &State) -> Result<()> {
+        self.write_config(config.clone())
             .await
-            .context(Message::SavingConfigurationToDisk)
-        {
-            error.log();
-        }
+            .context(Message::SavingConfigurationToDisk)?;
 
         self.shared.ocr.store(config.ocr, Ordering::SeqCst);
         self.shared
@@ -461,6 +473,8 @@ impl Background {
         if let Err(error) = self.publish(config, args, state).await {
             error.log();
         }
+
+        Ok(())
     }
 
     async fn write_config(&self, config: Config) -> Result<()> {
@@ -510,20 +524,24 @@ impl Background {
                 // may be stale. It can be changed over D-Bus.
                 config.capture_clipboard = self.config().capture_clipboard;
 
-                self.save_config(config.clone(), args, state).await;
-                let _ = reply.send(Ok(config));
+                let result = self.save_config(config.clone(), args, state).await;
+                let _ = reply.send(result.map(|()| config));
             }
             #[cfg(all(unix, feature = "dbus"))]
             BackgroundEvent::SetCaptureClipboard(capture, reply) => {
                 let mut config = self.config();
+                let mut result = Ok(());
 
                 if config.capture_clipboard != capture {
                     config.capture_clipboard = capture;
-                    self.save_config(config, args, state).await;
-                    tracing::info!(capture, "Clipboard capture changed");
+                    result = self.save_config(config, args, state).await;
+
+                    if result.is_ok() {
+                        tracing::info!(capture, "Clipboard capture changed");
+                    }
                 }
 
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(result);
             }
             BackgroundEvent::Cancel(id) => {
                 if tasks.cancel(&id) {
@@ -533,7 +551,7 @@ impl Background {
                 }
             }
             BackgroundEvent::Install(install_all) => {
-                let mut config = self.config();
+                let config = self.config();
 
                 let to_download = config_to_download(
                     &config,
@@ -544,16 +562,16 @@ impl Background {
 
                 let force = install_all.force;
 
-                let mut installing = Vec::new();
+                let mut started = false;
 
                 for to_download in to_download {
                     let Some((shutdown, completion)) =
                         tasks.unique_task(TaskName::Build(to_download.name.clone()))
                     else {
-                        return Ok(());
+                        continue;
                     };
 
-                    installing.push(to_download.name.clone());
+                    started = true;
 
                     // Downloading and collecting glosses are two more steps.
                     let steps = if to_download.glosses.is_some() { 8 } else { 6 };
@@ -590,11 +608,7 @@ impl Background {
                     });
                 }
 
-                if !installing.is_empty() {
-                    for id in installing {
-                        config.set_installing(&id, true);
-                    }
-
+                if started {
                     self.publish(config, args, state).await?;
                 }
             }
@@ -649,9 +663,8 @@ impl<'a> DownloadOverrides<'a> {
 /// Convert configuration into indexes that should be downloaded and built.
 ///
 /// Without a `filter` only enabled indexes are included. With one, exactly the
-/// named indexes are included whether enabled or not, since the config page
-/// requests an install of an index before the configuration enabling it has
-/// been saved.
+/// named indexes are included whether enabled or not, since the config page can
+/// request an install of a disabled index.
 pub fn config_to_download(
     config: &Config,
     dirs: &Dirs,
@@ -998,7 +1011,7 @@ async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write;
     use std::path::Path;
     use std::sync::Arc;
@@ -1006,11 +1019,19 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use lib::config::{Config, IndexFormat};
+    use lib::database::Database;
     use lib::reporter::EmptyReporter;
     use lib::token::Token;
     use lib::Dirs;
+    use tokio::sync::mpsc::UnboundedReceiver;
 
-    use super::{build, config_to_download, DownloadOverrides, ToDownload};
+    use super::{
+        build, config_to_download, Background, BackgroundEvent, DownloadOverrides, Install, State,
+        ToDownload,
+    };
+    use crate::system::SystemEvents;
+    use crate::tasks::Tasks;
+    use crate::Args;
 
     fn kradfile(dir: &Path) -> ToDownload {
         let source = dir.join("kradfile.gz");
@@ -1115,6 +1136,135 @@ mod tests {
         assert_eq!(paths(overrides), [Some("/cli/JMdict_e.gz".to_owned())]);
     }
 
+    const ARGS: Args = Args {
+        index: Vec::new(),
+        command: None,
+    };
+
+    /// A service with its directories in `dir`, whose events are left to the
+    /// caller to handle.
+    pub(crate) fn service(
+        dir: &Path,
+        config: Config,
+    ) -> (Background, State, UnboundedReceiver<BackgroundEvent>) {
+        let database = Database::open([], &config).unwrap();
+        let system_events = SystemEvents::new();
+        let (_, log) = crate::log::new(system_events.clone());
+        let (channel, receiver) = tokio::sync::mpsc::unbounded_channel();
+
+        let (background, state) = Background::new(
+            Dirs::in_root(dir),
+            channel,
+            config,
+            database,
+            system_events,
+            None,
+            log,
+        );
+
+        (background, state, receiver)
+    }
+
+    /// Only the kradfile, enabled and built from a local file.
+    fn kradfile_config(dir: &Path) -> Config {
+        let source = kradfile(dir).path.unwrap();
+        let mut config = config();
+        config.indexes.retain(|id, _| id == "kradfile");
+        let index = config.indexes.get_mut("kradfile").unwrap();
+        index.enabled = true;
+        index.path = Some(source.to_str().unwrap().to_owned());
+        config
+    }
+
+    #[tokio::test]
+    async fn saving_while_installing_does_not_save_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::in_root(dir.path());
+        let mut config = kradfile_config(dir.path());
+        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let mut tasks = Tasks::new();
+
+        background.install(Install::default());
+        let event = receiver.recv().await.unwrap();
+        background
+            .handle_event(event, &ARGS, &mut tasks, &state)
+            .await
+            .unwrap();
+
+        config.ocr = false;
+
+        let (saved, ()) = tokio::join!(background.update_config(config), async {
+            let event = receiver.recv().await.unwrap();
+            background
+                .handle_event(event, &ARGS, &mut tasks, &state)
+                .await
+                .unwrap();
+        });
+
+        let saved = saved.unwrap();
+        assert!(!saved.ocr);
+
+        // The build is not over until its completion has been handled.
+        assert_eq!(
+            background.installing().into_iter().collect::<Vec<_>>(),
+            ["kradfile"]
+        );
+
+        let text = std::fs::read_to_string(dirs.config_path()).unwrap();
+        assert!(!text.contains("installing"), "{text}");
+
+        let loaded = Config::load(&dirs).unwrap();
+        assert!(loaded.is_enabled("kradfile"));
+        assert_eq!(loaded, saved);
+
+        let completed = tasks.wait().await.unwrap();
+        background.complete_task(completed, &ARGS, &state).await;
+
+        assert!(background.installing().is_empty());
+        assert_eq!(background.config(), saved);
+    }
+
+    #[tokio::test]
+    async fn failed_save_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing can be written inside of a file, not even by root.
+        std::fs::write(dir.path().join("config"), b"").unwrap();
+
+        let config = kradfile_config(dir.path());
+        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let mut tasks = Tasks::new();
+
+        let mut changed = config.clone();
+        changed.ocr = false;
+
+        let (result, ()) = tokio::join!(background.update_config(changed), async {
+            let event = receiver.recv().await.unwrap();
+            background
+                .handle_event(event, &ARGS, &mut tasks, &state)
+                .await
+                .unwrap();
+        });
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Saving configuration to disk"), "{error}");
+        assert_eq!(background.config(), config);
+
+        #[cfg(all(unix, feature = "dbus"))]
+        {
+            let (result, ()) = tokio::join!(background.set_capture_clipboard(true), async {
+                let event = receiver.recv().await.unwrap();
+                background
+                    .handle_event(event, &ARGS, &mut tasks, &state)
+                    .await
+                    .unwrap();
+            });
+
+            assert!(result.is_err());
+            assert!(!background.capture_clipboard());
+            assert_eq!(background.config(), config);
+        }
+    }
+
     /// The D-Bus integration is polled by the same `select!` as the events, so
     /// it makes no progress while one is being handled.
     #[cfg(all(unix, feature = "dbus"))]
@@ -1123,41 +1273,11 @@ mod tests {
         use std::pin::pin;
         use std::time::Duration;
 
-        use lib::database::Database;
-
-        use super::{Background, Install};
-        use crate::system::SystemEvents;
-        use crate::tasks::Tasks;
-
         const TOGGLES: usize = 201;
 
         let dir = tempfile::tempdir().unwrap();
-        let source = kradfile(dir.path()).path.unwrap();
-        let args = crate::Args {
-            index: Vec::new(),
-            command: None,
-        };
-
-        let mut config = config();
-        config.indexes.retain(|id, _| id == "kradfile");
-        let index = config.indexes.get_mut("kradfile").unwrap();
-        index.enabled = true;
-        index.path = Some(source.to_str().unwrap().to_owned());
-
-        let database = Database::open([], &config).unwrap();
-        let system_events = SystemEvents::new();
-        let (_, log) = crate::log::new(system_events.clone());
-        let (channel, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-
-        let (background, state) = Background::new(
-            Dirs::in_root(dir.path()),
-            channel,
-            config.clone(),
-            database,
-            system_events,
-            None,
-            log,
-        );
+        let config = kradfile_config(dir.path());
+        let (background, state, mut receiver) = service(dir.path(), config.clone());
 
         let mut clients = tokio::task::JoinSet::new();
 
@@ -1187,10 +1307,10 @@ mod tests {
                 tokio::select! {
                     _ = toggles.as_mut() => break,
                     Some(event) = receiver.recv() => {
-                        background.handle_event(event, &args, &mut tasks, &state).await.unwrap();
+                        background.handle_event(event, &ARGS, &mut tasks, &state).await.unwrap();
                     }
                     completed = tasks.wait() => {
-                        background.complete_task(completed.unwrap(), &args, &state).await;
+                        background.complete_task(completed.unwrap(), &ARGS, &state).await;
                     }
                 }
             }

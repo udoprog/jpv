@@ -287,6 +287,7 @@ impl Server {
 
                 let result = api::GetConfigResult {
                     config: self.bg.config(),
+                    installing: self.bg.installing(),
                     installed: database
                         .installed()
                         .context(super::Message::ReadingInstalled)?,
@@ -321,15 +322,8 @@ impl Server {
                 let request: api::UpdateConfigRequest =
                     musli::storage::decode(reader).context(super::Message::Decoding)?;
 
-                if !request.update_indexes.is_empty() {
-                    let install = Install {
-                        filter: Some(request.update_indexes),
-                        force: true,
-                    };
-
-                    self.bg.install(install);
-                }
-
+                // Saved first, so that indexes are built as now configured, and
+                // not at all if saving fails.
                 let config = if let Some(config) = request.config {
                     let config = self
                         .bg
@@ -341,6 +335,15 @@ impl Server {
                 } else {
                     None
                 };
+
+                if !request.update_indexes.is_empty() {
+                    let install = Install {
+                        filter: Some(request.update_indexes),
+                        force: true,
+                    };
+
+                    self.bg.install(install);
+                }
 
                 self.write_body(&api::UpdateConfigResponse { config })?;
             }

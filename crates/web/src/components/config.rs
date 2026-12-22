@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use lib::api;
 use lib::config::ConfigIndex;
@@ -56,6 +56,7 @@ pub(crate) struct Config {
     pending: bool,
     error: Option<Error>,
     state: Option<State>,
+    installing: BTreeSet<String>,
     installed: HashSet<String>,
     missing_ocr: Option<api::MissingOcr>,
     edit_index: HashSet<String>,
@@ -83,6 +84,7 @@ impl Component for Config {
             pending: true,
             error: None,
             state: None,
+            installing: BTreeSet::new(),
             installed: HashSet::new(),
             missing_ocr: None,
             edit_index: HashSet::new(),
@@ -102,6 +104,7 @@ impl Component for Config {
                     local: result.config,
                 });
 
+                self.installing = result.installing;
                 self.installed = result.installed;
                 self.missing_ocr = result.missing_ocr;
                 self.pending = false;
@@ -238,10 +241,7 @@ impl Component for Config {
                     None => false,
                 };
 
-                let installing = match &self.state {
-                    Some(state) => state.local.is_installing(id),
-                    None => false,
-                };
+                let installing = self.installing.contains(id);
 
                 if self.edit_index.contains(id) {
                     let oncancel = ctx.link().callback({

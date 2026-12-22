@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use musli::alloc::Global;
 use musli::de::DecodeOwned;
@@ -212,6 +212,9 @@ impl MissingOcr {
 pub struct GetConfigResult {
     /// System configuration.
     pub config: Config,
+    /// Dictionaries being built.
+    #[musli(default, skip_encoding_if = BTreeSet::is_empty)]
+    pub installing: BTreeSet<String>,
     /// Installed dictionaries.
     #[musli(default, skip_encoding_if = HashSet::is_empty)]
     pub installed: HashSet<String>,
