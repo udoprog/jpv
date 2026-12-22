@@ -7,7 +7,8 @@ mod string_indexer;
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::{hash_map, BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::iter;
 use std::path::Path;
@@ -1592,7 +1593,7 @@ impl Database {
 
         let query = crate::search::parse(input);
 
-        let mut inputs = query.phrases.into_iter();
+        let mut inputs = query.phrases.iter().copied();
 
         let Some(first) = inputs.next() else {
             return Ok(Search {
@@ -1700,11 +1701,19 @@ impl Database {
 
         for (data, e) in &mut phrases {
             let inflection = data.sources.iter().any(|source| source.is_inflection());
-            data.weight = e.weight(input, inflection);
+            data.weight = query
+                .phrases
+                .iter()
+                .map(|phrase| e.weight(phrase, inflection))
+                .sum();
         }
 
-        names.sort_by_key(|a| a.0.weight);
-        phrases.sort_by_key(|a| a.0.weight);
+        for (data, e) in &mut names {
+            data.weight = query.phrases.iter().map(|phrase| e.weight(phrase)).sum();
+        }
+
+        phrases.sort_by_key(|(data, _)| Reverse(data.weight));
+        names.sort_by_key(|(data, _)| Reverse(data.weight));
 
         for (_, entry) in &phrases {
             for kanji in &entry.kanji_elements {
@@ -1791,35 +1800,22 @@ impl Database {
                     for stored_id in values {
                         let id = self.convert_id(index, *stored_id)?;
 
-                        let key = match d.entry_at(id)? {
+                        let weight = match d.entry_at(id)? {
                             Entry::Phrase(e) => e.weight(prefix, id.source.is_inflection()),
                             Entry::Name(e) => e.weight(prefix).boost(0.5),
                             Entry::Kanji(e) => e.weight(prefix).boost(0.5),
                         };
 
-                        match results.entry(prefix) {
-                            hash_map::Entry::Occupied(mut e) => {
-                                e.insert((*e.get()).max(key));
-                            }
-                            hash_map::Entry::Vacant(e) => {
-                                e.insert(key);
-                            }
-                        }
+                        let best = results.entry(prefix).or_insert(weight);
+                        *best = best.best(weight);
                     }
                 }
             }
 
             self.visit_inflections(prefix, |_index, _offset, entry, _reading, _inflection| {
-                let key = entry.weight(prefix, true);
-
-                match results.entry(prefix) {
-                    hash_map::Entry::Occupied(mut e) => {
-                        e.insert((*e.get()).max(key));
-                    }
-                    hash_map::Entry::Vacant(e) => {
-                        e.insert(key);
-                    }
-                }
+                let weight = entry.weight(prefix, true);
+                let best = results.entry(prefix).or_insert(weight);
+                *best = best.best(weight);
             })?;
 
             it.next_back();
@@ -1829,10 +1825,10 @@ impl Database {
         // vector instead of keying by weight.
         let mut inputs = results
             .into_iter()
-            .map(|(string, key)| (key, string))
+            .map(|(string, weight)| (weight, string))
             .collect::<Vec<_>>();
 
-        inputs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.len().cmp(&a.1.len())));
+        inputs.sort_by_key(|&(weight, string)| Reverse((weight, string.len())));
         Ok(inputs)
     }
 }

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::mem::replace;
@@ -235,8 +236,8 @@ impl Component for Prompt {
                 self.phrases = response.phrases;
                 self.phrases_gloss = gloss;
                 self.names = response.names;
-                self.phrases.sort_by_key(|a| a.key.weight);
-                self.names.sort_by_key(|a| a.key.weight);
+                self.phrases.sort_by_key(|a| Reverse(a.key.weight));
+                self.names.sort_by_key(|a| Reverse(a.key.weight));
                 self.characters = response.characters;
                 self.limit_entries = DEFAULT_LIMIT;
                 self.limit_characters = DEFAULT_LIMIT;

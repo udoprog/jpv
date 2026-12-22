@@ -763,3 +763,97 @@ fn search_readings() -> Result<()> {
     assert_eq!(c.readings[0].text, "は.む");
     Ok(())
 }
+
+/// Entries which share the reading はし, with the best match last.
+const JMDICT_RANKED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMdict>
+<entry>
+<ent_seq>1</ent_seq>
+<k_ele><keb>嘴</keb></k_ele>
+<r_ele><reb>はし</reb></r_ele>
+<sense><pos>&n;</pos><gloss>thing</gloss></sense>
+</entry>
+<entry>
+<ent_seq>2</ent_seq>
+<r_ele><reb>はし</reb></r_ele>
+<sense><pos>&n;</pos><gloss>thing</gloss></sense>
+</entry>
+<entry>
+<ent_seq>3</ent_seq>
+<k_ele><keb>橋</keb><ke_pri>ichi1</ke_pri></k_ele>
+<r_ele><reb>はし</reb><re_pri>ichi1</re_pri></r_ele>
+<sense><pos>&n;</pos><gloss>thing</gloss></sense>
+</entry>
+<entry>
+<ent_seq>4</ent_seq>
+<k_ele><keb>歯</keb></k_ele>
+<r_ele><reb>は</reb></r_ele>
+<sense><pos>&n;</pos><gloss>tooth</gloss></sense>
+</entry>
+</JMdict>
+"#;
+
+#[test]
+fn search_orders_phrases() -> Result<()> {
+    let (_temp, db) = open_jmdict_with(JMDICT_RANKED, None)?;
+
+    // Neither tags nor other phrases hide that はし is an exact match, which
+    // counts for more in the entry written only in kana.
+    for query in [
+        "はし",
+        "はし #n",
+        "#n はし",
+        "はし, thing",
+        "thing, はし #n",
+    ] {
+        let result = db.search(query)?;
+        let order = result.phrases.iter().map(|(_, e)| e.sequence);
+        assert_eq!(order.collect::<Vec<_>>(), [3, 2, 1], "query: {query}");
+    }
+
+    let weight = |query| anyhow::Ok(db.search(query)?.phrases[0].0.weight);
+    assert_eq!(weight("はし")?, weight("はし #n")?);
+    Ok(())
+}
+
+#[test]
+fn search_orders_names() -> Result<()> {
+    const JMNEDICT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<JMnedict>
+<entry>
+<ent_seq>1</ent_seq>
+<k_ele><keb>花</keb></k_ele>
+<r_ele><reb>はな</reb></r_ele>
+<trans><name_type>&fem;</name_type><trans_det>Hana</trans_det></trans>
+</entry>
+<entry>
+<ent_seq>2</ent_seq>
+<r_ele><reb>ハナ</reb></r_ele>
+<trans><name_type>&fem;</name_type><trans_det>Hana</trans_det></trans>
+</entry>
+</JMnedict>
+"#;
+
+    let (_temp, db) = open(Input::Jmnedict(JMNEDICT))?;
+
+    for query in ["ハナ", "ハナ #fem"] {
+        let result = db.search(query)?;
+        let order = result.names.iter().map(|(_, e)| e.sequence);
+        assert_eq!(order.collect::<Vec<_>>(), [2, 1], "query: {query}");
+        assert!(result.names[0].0.weight > result.names[1].0.weight);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn analyze_uses_best_entry() -> Result<()> {
+    let (_temp, db) = open_jmdict_with(JMDICT_RANKED, None)?;
+
+    let best = db.search("はし")?.phrases[0].0.weight;
+    let analyzed = db.analyze("はし", 0)?;
+    assert_eq!(analyzed.len(), 2);
+    assert_eq!(analyzed[0], (best, "はし"));
+    assert_eq!(analyzed[1].1, "は");
+    Ok(())
+}

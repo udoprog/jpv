@@ -354,7 +354,7 @@ async fn handle_analyze_request(
         });
     }
 
-    data.sort_by(|a, b| (Reverse(a.string.len()), &a.key).cmp(&(Reverse(b.string.len()), &b.key)));
+    data.sort_by_key(|entry| Reverse((entry.string.len(), entry.key)));
     Ok(api::OwnedAnalyzeResponse { data })
 }
 
