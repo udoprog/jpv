@@ -1,13 +1,15 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::{pin, Pin};
+use std::time::Duration;
 
 use async_fuse::Fuse;
 use because::Context;
 use tokio::sync::futures::Notified;
 use tokio_dbus::org_freedesktop_dbus::{NameFlag, NameReply};
 use tokio_dbus::{
-    ty, BodyBuf, Buffers, Connection, Flags, Message as DbusMessage, MessageKind, ObjectPath,
-    SendBuf, Serial, Signature,
+    ty, BodyBuf, Buffers, Connection, Flags, Message as DbusMessage, MessageBuf, MessageKind,
+    ObjectPath, SendBuf, Serial, Signature,
 };
 
 use crate::background::Background;
@@ -40,6 +42,8 @@ enum Message {
     Decoding,
     #[message("Requesting name {0}")]
     RequestingName(&'static str),
+    #[message("No answer over D-Bus within {0} seconds")]
+    TimedOut(u64),
     #[message("D-Bus error: {0}")]
     Remote(String),
     #[message("Missing interface")]
@@ -66,6 +70,16 @@ enum Source {
 
 const NAME: &str = "se.tedro.JapaneseDictionary";
 const PATH: &ObjectPath = ObjectPath::new_const(b"/se/tedro/JapaneseDictionary");
+/// How long to wait for the bus or the service, which is the default of the
+/// reference implementation of D-Bus.
+const TIMEOUT: Duration = Duration::from_secs(25);
+
+async fn timeout<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
+    match tokio::time::timeout(TIMEOUT, future).await {
+        Ok(result) => result,
+        Err(_) => Err(Message::TimedOut(TIMEOUT.as_secs()).into()),
+    }
+}
 
 async fn connect(system: bool) -> Result<(Connection, Buffers)> {
     let mut c = if system {
@@ -76,33 +90,53 @@ async fn connect(system: bool) -> Result<(Connection, Buffers)> {
     .context(Message::Connecting)?;
 
     let mut buf = Buffers::new();
-    c.connect(&mut buf).await.context(Message::Connecting)?;
+    timeout(async { c.connect(&mut buf).await.context(Message::Connecting) }).await?;
 
     let serial = buf.hello().context(Message::Connecting)?;
-    wait_reply(&mut c, &mut buf, serial).await?;
+    wait_reply(&mut c, &mut buf, serial, &mut VecDeque::new()).await?;
 
     Ok((c, buf))
 }
 
-async fn wait_reply(c: &mut Connection, buf: &mut Buffers, serial: Serial) -> Result<()> {
-    loop {
-        c.wait(buf).await.context(Message::Receiving)?;
+/// Wait for the reply to `serial`, leaving it as the last message received.
+///
+/// Method calls which arrive ahead of it are added to `calls`. The call which
+/// activated the service is one of them, since `dbus-daemon` delivers it before
+/// the reply to the request for the name.
+async fn wait_reply(
+    c: &mut Connection,
+    buf: &mut Buffers,
+    serial: Serial,
+    calls: &mut VecDeque<MessageBuf>,
+) -> Result<()> {
+    timeout(async {
+        loop {
+            c.wait(buf).await.context(Message::Receiving)?;
 
-        let message = buf.recv.last_message().context(Message::Receiving)?;
+            let message = buf.recv.last_message().context(Message::Receiving)?;
 
-        match message.kind() {
-            MessageKind::MethodReturn { reply_serial } if reply_serial == serial => {
-                return Ok(());
+            match message.kind() {
+                MessageKind::MethodReturn { reply_serial } if reply_serial == serial => {
+                    return Ok(());
+                }
+                MessageKind::Error {
+                    error_name,
+                    reply_serial,
+                } if reply_serial == serial => {
+                    return Err(Message::Remote(error_name.to_owned()).into());
+                }
+                MessageKind::MethodCall { .. } => {
+                    calls.push_back(message.to_owned());
+                }
+                _ => {}
             }
-            MessageKind::Error {
-                error_name,
-                reply_serial,
-            } if reply_serial == serial => {
-                return Err(Message::Remote(error_name.to_owned()).into());
-            }
-            _ => {}
         }
-    }
+    })
+    .await
+}
+
+async fn flush(c: &mut Connection, buf: &mut Buffers) -> Result<()> {
+    timeout(async { c.flush(buf).await.context(Message::Sending) }).await
 }
 
 pub(crate) async fn send_clipboard(ty: Option<&str>, data: &[u8]) -> Result<()> {
@@ -124,24 +158,28 @@ pub(crate) async fn send_clipboard(ty: Option<&str>, data: &[u8]) -> Result<()> 
         .with_flags(Flags::NO_REPLY_EXPECTED);
 
     buf.send.write_message(m).context(Message::Sending)?;
-
-    c.flush(&mut buf).await.context(Message::Sending)?;
-    Ok(())
+    flush(&mut c, &mut buf).await
 }
 
+/// Shut down the service if it is running.
 pub(crate) async fn shutdown() -> Result<()> {
-    let (mut c, mut buf) = connect(false).await?;
+    let (mut c, mut buf) = match connect(false).await {
+        Ok(connected) => connected,
+        Err(error) => {
+            tracing::warn!("Not looking for a running service to shut down: {error:#}");
+            return Ok(());
+        }
+    };
 
     let m = buf
         .send
         .method_call(PATH, "Shutdown")
         .with_interface(NAME)
         .with_destination(NAME)
-        .with_flags(Flags::NO_REPLY_EXPECTED);
+        .with_flags(Flags::NO_REPLY_EXPECTED | Flags::NO_AUTO_START);
 
     buf.send.write_message(m).context(Message::Sending)?;
-    c.flush(&mut buf).await.context(Message::Sending)?;
-    Ok(())
+    flush(&mut c, &mut buf).await
 }
 
 /// Request port from D-Bus service. This will cause the service to activate if
@@ -154,7 +192,7 @@ async fn get_port(c: &mut Connection, buf: &mut Buffers) -> Result<u16> {
         .with_destination(NAME);
 
     let serial = buf.send.write_message(m).context(Message::Sending)?;
-    wait_reply(c, buf, serial).await?;
+    wait_reply(c, buf, serial, &mut VecDeque::new()).await?;
 
     let message = buf.recv.last_message().context(Message::Receiving)?;
     message.body().load::<u16>().context(Message::Decoding)
@@ -167,7 +205,15 @@ pub(crate) async fn setup(service_args: &ServiceArgs) -> Result<Setup> {
 
     tracing::debug!("Connecting to D-Bus");
 
-    let (mut c, mut buf) = connect(service_args.dbus_system).await?;
+    let (mut c, mut buf) = match connect(service_args.dbus_system).await {
+        Ok(connected) => connected,
+        // The system bus is only used when asked for.
+        Err(error) if service_args.dbus_system => return Err(error),
+        Err(error) => {
+            tracing::warn!("Running without D-Bus: {error:#}");
+            return Ok(Setup::Start(None));
+        }
+    };
 
     // Rely on D-Bus activation to start the background service.
     if service_args.background {
@@ -176,10 +222,12 @@ pub(crate) async fn setup(service_args: &ServiceArgs) -> Result<Setup> {
 
     tracing::debug!("Requesting name");
 
+    let mut calls = VecDeque::new();
+
     let serial = buf
         .request_name(NAME, NameFlag::DO_NOT_QUEUE)
         .context(Message::RequestingName(NAME))?;
-    wait_reply(&mut c, &mut buf, serial).await?;
+    wait_reply(&mut c, &mut buf, serial, &mut calls).await?;
     let reply = buf
         .recv
         .last_message()
@@ -199,12 +247,14 @@ pub(crate) async fn setup(service_args: &ServiceArgs) -> Result<Setup> {
         }
     }
 
-    Ok(Setup::Start(Some(Box::new(DbusStart { c, buf }))))
+    Ok(Setup::Start(Some(Box::new(DbusStart { c, buf, calls }))))
 }
 
 struct DbusStart {
     c: Connection,
     buf: Buffers,
+    /// Method calls received during setup, which are yet to be handled.
+    calls: VecDeque<MessageBuf>,
 }
 
 impl Start for DbusStart {
@@ -219,11 +269,23 @@ impl Start for DbusStart {
             let mut state = State { port, background };
 
             loop {
+                let call = self.calls.pop_front();
+
+                let received = async {
+                    match &call {
+                        Some(..) => Ok(()),
+                        None => self.c.wait(&mut self.buf).await,
+                    }
+                };
+
                 tokio::select! {
-                    result = self.c.wait(&mut self.buf) => {
+                    result = received => {
                         result.context(Message::Receiving)?;
 
-                        let message = self.buf.recv.last_message().context(Message::Receiving)?;
+                        let message = match &call {
+                            Some(call) => call.borrow(),
+                            None => self.buf.recv.last_message().context(Message::Receiving)?,
+                        };
 
                         tracing::trace!(?message);
 
@@ -373,4 +435,87 @@ fn unsupported(interface: &str, member: &str) -> Error {
         interface: interface.to_owned(),
         member: member.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    use tokio_dbus::ConnectionBuilder;
+
+    use super::*;
+
+    /// What a connection without authentication sends first.
+    const BEGIN: &[u8] = b"\0BEGIN\r\n";
+
+    async fn open(stream: UnixStream, mut peer: UnixStream) -> (Connection, Buffers) {
+        let mut c = ConnectionBuilder::new()
+            .no_auth()
+            .build_with_stream(stream)
+            .unwrap();
+        let mut buf = Buffers::new();
+        c.connect(&mut buf).await.unwrap();
+
+        // The peer is a connection too, which only understands messages.
+        let mut begin = [0; BEGIN.len()];
+        peer.read_exact(&mut begin).unwrap();
+        assert_eq!(begin, BEGIN);
+        (c, buf)
+    }
+
+    /// Two connections talking to each other, the second acting as the bus.
+    async fn pair() -> ((Connection, Buffers), (Connection, Buffers)) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (a_peer, b_peer) = (b.try_clone().unwrap(), a.try_clone().unwrap());
+        (open(a, a_peer).await, open(b, b_peer).await)
+    }
+
+    #[tokio::test]
+    async fn calls_ahead_of_the_reply_are_kept() {
+        let ((mut c, mut buf), (mut bus, mut bus_buf)) = pair().await;
+
+        let bus = async {
+            bus.wait(&mut bus_buf).await.unwrap();
+            let request = bus_buf.recv.last_message().unwrap().to_owned();
+
+            for member in ["GetPort", "GetCaptureClipboard"] {
+                let m = bus_buf
+                    .send
+                    .method_call(PATH, member)
+                    .with_interface(NAME)
+                    .with_sender(":1.5");
+                bus_buf.send.write_message(m).unwrap();
+            }
+
+            bus_buf.body.store(NameReply::PRIMARY_OWNER).unwrap();
+            let m = request
+                .borrow()
+                .method_return(bus_buf.send.next_serial())
+                .with_body(&bus_buf.body);
+            bus_buf.send.write_message(m).unwrap();
+            bus.flush(&mut bus_buf).await.unwrap();
+        };
+
+        let mut calls = VecDeque::new();
+        let serial = buf.request_name(NAME, NameFlag::DO_NOT_QUEUE).unwrap();
+        let (result, ()) = tokio::join!(wait_reply(&mut c, &mut buf, serial, &mut calls), bus);
+        result.unwrap();
+
+        let reply = buf.recv.last_message().unwrap();
+        assert_eq!(
+            reply.body().load::<NameReply>().unwrap(),
+            NameReply::PRIMARY_OWNER
+        );
+
+        let calls = calls
+            .iter()
+            .map(|call| (call.kind(), call.interface(), call.sender()))
+            .collect::<Vec<_>>();
+        let call = |member| {
+            let kind = MessageKind::MethodCall { path: PATH, member };
+            (kind, Some(NAME), Some(":1.5"))
+        };
+        assert_eq!(calls, [call("GetPort"), call("GetCaptureClipboard")]);
+    }
 }
