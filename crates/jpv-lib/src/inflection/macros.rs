@@ -1,104 +1,152 @@
 //! Conjugation tables, and the macro to construct an inflection.
+//!
+//! Tables pass the pieces of each inflected ending to a callback, along with
+//! the forms it stands for. Tables without voices leave out the passive,
+//! potential and causative, which inflect like ichidan verbs of their own.
 
 use crate::inflection::godan::Godan;
 use crate::inflection::Form;
 
 use Form::*;
 
-/// Perform ichidan conjugations.
-pub fn ichidan(mut r: impl FnMut(&'static str, &[Form])) {
-    r("る", &[]);
+/// Forms of the auxiliary ます.
+fn polite(mut r: impl FnMut(&'static str, &[Form])) {
     r("ます", &[Honorific]);
-    r("ない", &[Negative]);
     r("ません", &[Negative, Honorific]);
-    r("た", &[Past]);
+    r("まして", &[Te, Honorific]);
     r("ました", &[Past, Honorific]);
-    r("なかった", &[Past, Negative]);
     r("ませんでした", &[Past, Negative, Honorific]);
-    r("ろ", &[Command]);
-    r("なさい", &[Command, Honorific]);
-    r("てください", &[Command, Honorific, CommandTeKudasai]);
-    r("よ", &[Command, CommandYo]);
-    r("るな", &[Command, Negative]);
-    r("ないでください", &[Command, Negative, Honorific]);
-    r("りゃ", &[Hypothetical, Conversation]);
+    r("ましたら", &[Conditional, Honorific]);
+    r("ませんでしたら", &[Conditional, Negative, Honorific]);
+    r("ましょう", &[Volitional, Honorific]);
+    r("ましたろう", &[Volitional, Past, Honorific]);
+}
+
+/// Forms of the auxiliary ない, which are the same after verbs and adjectives.
+pub(crate) fn negative(mut r: impl FnMut(&'static str, &[Form])) {
+    r("ない", &[Negative]);
+    r("なくて", &[Te, Negative]);
+    r("なかった", &[Past, Negative]);
     r("なけりゃ", &[Hypothetical, Conversation, Negative]);
-    r("ば", &[Hypothetical]);
     r("なければ", &[Hypothetical, Negative]);
     r("なきゃ", &[Hypothetical, Negative, Kya]);
-    r("たら", &[Conditional]);
-    r("ましたら", &[Conditional, Honorific]);
     r("なかったら", &[Conditional, Negative]);
-    r("ませんでしたら", &[Conditional, Negative, Honorific]);
-    r("れる", &[Passive, Conversation]);
-    r("られる", &[Passive]);
-    r("られます", &[Passive, Honorific]);
-    r("られない", &[Passive, Negative]);
-    r("られません", &[Passive, Negative, Honorific]);
-    r("られた", &[Passive, Past]);
-    r("られました", &[Passive, Past, Honorific]);
-    r("られる", &[Potential]);
-    r("られます", &[Potential, Honorific]);
-    r("られない", &[Potential, Negative]);
-    r("られません", &[Potential, Negative, Honorific]);
-    r("られた", &[Potential, Past]);
-    r("られました", &[Potential, Past, Honorific]);
-    r("られなかった", &[Potential, Past, Negative]);
-    r("られませんでした", &[Potential, Past, Negative, Honorific]);
-    r("よう", &[Volitional]);
-    r("ましょう", &[Volitional, Honorific]);
-    r("るだろう", &[Volitional, Darou]);
-    r("るでしょう", &[Volitional, Darou, Honorific]);
     r("ないだろう", &[Volitional, Negative]);
     r("ないでしょう", &[Volitional, Negative, Honorific]);
-    r("させる", &[Causative]);
-    r("ながら", &[Simultaneous]);
-    r("そう", &[LooksLike]);
+    r("なかっただろう", &[Volitional, Past, Negative]);
+    r("なかったでしょう", &[Volitional, Past, Negative, Honorific]);
+    r("なさそう", &[LooksLike, Negative]);
 }
 
-pub(crate) fn ichidan_te(mut r: impl FnMut(&'static str, &[Form])) {
-    r("", &[Stem]);
-    r("て", &[Te]);
-    ichidan(r);
+/// Forms which attach to the plain past.
+fn past(mut r: impl FnMut(&'static str, &[Form])) {
+    r("", &[Past]);
+    r("ら", &[Conditional]);
+    r("ろう", &[Volitional, Past]);
+    r("だろう", &[Volitional, Past, Darou]);
+    r("でしょう", &[Volitional, Past, Darou, Honorific]);
 }
 
-pub(crate) fn godan(g: &'static Godan, mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+/// Ichidan conjugations without voices and the plain command.
+pub(crate) fn ichidan_base(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    r("", "る", &[]);
+    r("", "なさい", &[Command, Honorific]);
+    r("", "てください", &[Command, Honorific, CommandTeKudasai]);
+    r("", "よ", &[Command, CommandYo]);
+    r("", "るな", &[Command, Negative]);
+    r("", "ないでください", &[Command, Negative, Honorific]);
+    r("", "りゃ", &[Hypothetical, Conversation]);
+    r("", "れば", &[Hypothetical]);
+    r("", "よう", &[Volitional]);
+    r("", "るだろう", &[Volitional, Darou]);
+    r("", "るでしょう", &[Volitional, Darou, Honorific]);
+    r("", "ながら", &[Simultaneous]);
+    r("", "そう", &[LooksLike]);
+    polite(|suffix, forms| r("", suffix, forms));
+    negative(|suffix, forms| r("", suffix, forms));
+    past(|suffix, forms| r("た", suffix, forms));
+}
+
+/// Ichidan conjugations without voices.
+pub(crate) fn ichidan_plain(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    r("", "ろ", &[Command]);
+    ichidan_base(r);
+}
+
+/// Ichidan conjugations.
+pub(crate) fn ichidan(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    ichidan_plain(&mut r);
+    r("", "られる", &[Passive]);
+    r("", "られます", &[Passive, Honorific]);
+    r("", "られない", &[Passive, Negative]);
+    r("", "られません", &[Passive, Negative, Honorific]);
+    r("", "られた", &[Passive, Past]);
+    r("", "られました", &[Passive, Past, Honorific]);
+    r("", "られなかった", &[Passive, Past, Negative]);
+    r(
+        "",
+        "られませんでした",
+        &[Passive, Past, Negative, Honorific],
+    );
+    r("", "られる", &[Potential]);
+    r("", "られます", &[Potential, Honorific]);
+    r("", "られない", &[Potential, Negative]);
+    r("", "られません", &[Potential, Negative, Honorific]);
+    r("", "られた", &[Potential, Past]);
+    r("", "られました", &[Potential, Past, Honorific]);
+    r("", "られなかった", &[Potential, Past, Negative]);
+    r(
+        "",
+        "られませんでした",
+        &[Potential, Past, Negative, Honorific],
+    );
+    r("", "させる", &[Causative]);
+}
+
+/// Godan conjugations without voices and the negatives built on ない.
+fn godan_base(g: &'static Godan, mut r: impl FnMut(&'static str, &'static str, &[Form])) {
     r("", g.u, &[]);
-    r("", g.past, &[Past]);
-    r("", g.tara, &[Conditional]);
-    r("", g.e, &[Command]);
-    r(g.i, "ます", &[Honorific]);
-    r(g.a, "ない", &[Negative]);
-    r(g.i, "ません", &[Negative, Honorific]);
-    r(g.i, "ました", &[Past, Honorific]);
-    r(g.a, "なかった", &[Past, Negative]);
-    r(g.i, "ませんでした", &[Past, Negative, Honorific]);
-    r(g.i, "なさい", &[Command, Honorific]);
+    r("", g.command, &[Command]);
+    r(g.polite, "なさい", &[Command, Honorific]);
     r(g.te, "ください", &[Command, Honorific, CommandTeKudasai]);
-    r(g.e, "よ", &[Command, CommandYo]);
+    r(g.command, "よ", &[Command, CommandYo]);
     r(g.u, "な", &[Command, Negative]);
-    r(g.a, "ないでください", &[Command, Negative, Honorific]);
 
     if let Some(kya) = g.kya {
         r("", kya, &[Hypothetical, Conversation]);
     }
 
-    if let Some(nake_kya) = g.nake_kya {
-        r("", nake_kya, &[Hypothetical, Negative, Conversation]);
-    }
-
     r(g.e, "ば", &[Hypothetical]);
-    r(g.a, "なければ", &[Hypothetical, Negative]);
-    r(g.a, "なきゃ", &[Hypothetical, Negative, Kya]);
-    r(g.i, "ましたら", &[Conditional, Honorific]);
-    r(g.a, "なかったら", &[Conditional, Negative]);
-    r(g.i, "ませんでしたら", &[Conditional, Negative, Honorific]);
+    r(g.o, "う", &[Volitional]);
+    r(g.u, "だろう", &[Volitional, Darou]);
+    r(g.u, "でしょう", &[Volitional, Darou, Honorific]);
+    r(g.i, "ながら", &[Simultaneous]);
+    r(g.i, "そう", &[LooksLike]);
+    polite(|suffix, forms| r(g.polite, suffix, forms));
+    past(|suffix, forms| r(g.past, suffix, forms));
+}
+
+/// Godan conjugations without voices.
+pub(crate) fn godan_plain(
+    g: &'static Godan,
+    mut r: impl FnMut(&'static str, &'static str, &[Form]),
+) {
+    godan_base(g, &mut r);
+    r(g.a, "ないでください", &[Command, Negative, Honorific]);
+    negative(|suffix, forms| r(g.a, suffix, forms));
+}
+
+/// Godan conjugations.
+pub(crate) fn godan(g: &'static Godan, mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    godan_plain(g, &mut r);
     r(g.a, "れる", &[Passive]);
     r(g.a, "れます", &[Passive, Honorific]);
     r(g.a, "れない", &[Passive, Negative]);
     r(g.a, "れません", &[Passive, Negative, Honorific]);
     r(g.a, "れた", &[Passive, Past]);
     r(g.a, "れました", &[Passive, Past, Honorific]);
+    r(g.a, "れなかった", &[Passive, Past, Negative]);
+    r(g.a, "れませんでした", &[Passive, Past, Negative, Honorific]);
     r(g.e, "る", &[Potential]);
     r(g.e, "ます", &[Potential, Honorific]);
     r(g.e, "ない", &[Potential, Negative]);
@@ -107,172 +155,151 @@ pub(crate) fn godan(g: &'static Godan, mut r: impl FnMut(&'static str, &'static 
     r(g.e, "ました", &[Potential, Past, Honorific]);
     r(g.e, "なかった", &[Potential, Past, Negative]);
     r(g.e, "ませんでした", &[Potential, Past, Negative, Honorific]);
-    r(g.o, "う", &[Volitional]);
-    r(g.i, "ましょう", &[Volitional, Honorific]);
-    r(g.u, "だろう", &[Volitional, Darou]);
-    r(g.u, "でしょう", &[Volitional, Darou, Honorific]);
-    r(g.a, "ないだろう", &[Volitional, Negative]);
-    r(g.a, "ないでしょう", &[Volitional, Negative, Honorific]);
     r(g.a, "せる", &[Causative]);
-    r(g.i, "ながら", &[Simultaneous]);
-    r(g.i, "そう", &[LooksLike]);
 }
 
-pub(crate) fn godan_base(
-    g: &'static Godan,
-    mut r: impl FnMut(&'static str, &'static str, &[Form]),
-) {
-    r("", g.i, &[Stem]);
-    r("", g.te, &[Te]);
-    godan(g, r);
+/// Conjugations of ある after the あ, apart from its negatives: ない replaces
+/// the whole verb.
+pub(crate) fn aru_base(r: impl FnMut(&'static str, &'static str, &[Form])) {
+    godan_base(crate::inflection::godan::RU, r);
 }
 
-/// Generate kuru conjugations.
-pub(crate) fn kuru(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
-    r("く", "る", &[]);
-    r("き", "ます", &[Honorific]);
-    r("こ", "ない", &[Negative]);
-    r("き", "ません", &[Negative, Honorific]);
-    r("き", "た", &[Past]);
-    r("き", "ました", &[Past, Honorific]);
-    r("こ", "なかった", &[Past, Negative]);
-    r("き", "ませんでした", &[Past, Negative, Honorific]);
-    r("こ", "い", &[Command]);
-    r("き", "なさい", &[Command, Honorific]);
-    r("き", "てください", &[Command, Honorific, CommandTeKudasai]);
-    r("く", "るな", &[Command, Negative]);
-    r("こ", "ないでください", &[Command, Negative, Honorific]);
-    r("く", "りゃ", &[Hypothetical, Conversation]);
-    r("こ", "なけりゃ", &[Hypothetical, Conversation, Negative]);
-    r("く", "れば", &[Hypothetical]);
-    r("こ", "なければ", &[Hypothetical, Negative]);
-    r("こ", "なきゃ", &[Hypothetical, Negative, Kya]);
-    r("き", "たら", &[Conditional]);
-    r("き", "ましたら", &[Conditional, Honorific]);
-    r("こ", "なかったら", &[Conditional, Negative]);
-    r("き", "ませんでしたら", &[Conditional, Negative, Honorific]);
-    r("こ", "られる", &[Passive]);
-    r("こ", "られます", &[Passive, Honorific]);
-    r("こ", "られない", &[Passive, Negative]);
-    r("こ", "られません", &[Passive, Negative, Honorific]);
-    r("こ", "られた", &[Passive, Past]);
-    r("こ", "られました", &[Passive, Past, Honorific]);
-    r("こ", "られる", &[Potential]);
-    r("こ", "よう", &[Volitional]);
-    r("き", "ましょう", &[Volitional, Honorific]);
-    r("く", "るだろう", &[Volitional, Darou]);
-    r("く", "るでしょう", &[Volitional, Darou, Honorific]);
-    r("こ", "ないだろう", &[Volitional, Negative]);
-    r("こ", "ないでしょう", &[Volitional, Negative, Honorific]);
-    r("こ", "させる", &[Causative]);
-    r("こ", "させます", &[Causative, Honorific]);
-    r("こ", "させない", &[Causative, Negative]);
-    r("こ", "させません", &[Causative, Negative, Honorific]);
-    r("き", "ながら", &[Simultaneous]);
-    r("き", "そう", &[LooksLike]);
+/// Kuru conjugations without voices.
+pub(crate) fn kuru_plain(mut r: impl FnMut(&'static str, &'static str, &'static str, &[Form])) {
+    r("く", "", "る", &[]);
+    r("こ", "", "い", &[Command]);
+    r("き", "", "なさい", &[Command, Honorific]);
+    r(
+        "き",
+        "",
+        "てください",
+        &[Command, Honorific, CommandTeKudasai],
+    );
+    r("こ", "い", "よ", &[Command, CommandYo]);
+    r("く", "", "るな", &[Command, Negative]);
+    r("こ", "", "ないでください", &[Command, Negative, Honorific]);
+    r("く", "", "りゃ", &[Hypothetical, Conversation]);
+    r("く", "", "れば", &[Hypothetical]);
+    r("こ", "", "よう", &[Volitional]);
+    r("く", "", "るだろう", &[Volitional, Darou]);
+    r("く", "", "るでしょう", &[Volitional, Darou, Honorific]);
+    r("き", "", "ながら", &[Simultaneous]);
+    r("き", "", "そう", &[LooksLike]);
+    polite(|suffix, forms| r("き", "", suffix, forms));
+    negative(|suffix, forms| r("こ", "", suffix, forms));
+    past(|suffix, forms| r("き", "た", suffix, forms));
 }
 
-pub(crate) fn kuru_base(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
-    r("き", "", &[Stem]);
-    r("き", "て", &[Te]);
-    kuru(r);
+/// Kuru conjugations.
+pub(crate) fn kuru(mut r: impl FnMut(&'static str, &'static str, &'static str, &[Form])) {
+    kuru_plain(&mut r);
+    r("こ", "", "られる", &[Passive]);
+    r("こ", "", "られます", &[Passive, Honorific]);
+    r("こ", "", "られない", &[Passive, Negative]);
+    r("こ", "", "られません", &[Passive, Negative, Honorific]);
+    r("こ", "", "られた", &[Passive, Past]);
+    r("こ", "", "られました", &[Passive, Past, Honorific]);
+    r("こ", "", "られる", &[Potential]);
+    r("こ", "", "られます", &[Potential, Honorific]);
+    r("こ", "", "られない", &[Potential, Negative]);
+    r("こ", "", "られません", &[Potential, Negative, Honorific]);
+    r("こ", "", "られた", &[Potential, Past]);
+    r("こ", "", "られました", &[Potential, Past, Honorific]);
+    r("こ", "", "られなかった", &[Potential, Past, Negative]);
+    r(
+        "こ",
+        "",
+        "られませんでした",
+        &[Potential, Past, Negative, Honorific],
+    );
+    r("こ", "", "させる", &[Causative]);
+    r("こ", "", "させます", &[Causative, Honorific]);
+    r("こ", "", "させない", &[Causative, Negative]);
+    r("こ", "", "させません", &[Causative, Negative, Honorific]);
 }
 
-/// Conjugations for a suru verb.
-#[rustfmt::skip]
-pub(crate) fn suru(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
-    r("す", "る", &[]);
-    r("し", "ます", &[Honorific]);
-    r("し", "ない", &[Negative]);
-    r("し", "ません", &[Negative, Honorific]);
-    r("し", "た", &[Past]);
-    r("し", "ました", &[Past, Honorific]);
-    r("し", "なかった", &[Past, Negative]);
-    r("し", "ませんでした", &[Past, Negative, Honorific]);
-    r("し", "ろ", &[Command]);
-    r("し", "なさい", &[Command, Honorific]);
-    r("し", "てください", &[Command, Honorific, CommandTeKudasai]);
-    r("し", "よ", &[Command, CommandYo]);
-    r("す", "るな", &[Command, Negative]);
-    r("し", "ないでください", &[Command, Negative, Honorific]);
-    r("す", "りゃ", &[Hypothetical, Conversation]);
-    r("し", "なけりゃ", &[Hypothetical, Conversation, Negative]);
-    r("す", "れば", &[Hypothetical]);
-    r("し", "なければ", &[Hypothetical, Negative]);
-    r("し", "なきゃ", &[Hypothetical, Negative, Kya]);
-    r("し", "たら", &[Conditional]);
-    r("し", "ましたら", &[Conditional, Honorific]);
-    r("し", "なかったら", &[Conditional, Negative]);
-    r("し", "ませんでしたら", &[Conditional, Negative, Honorific]);
-    r("さ", "れる", &[Passive]);
-    r("さ", "れます", &[Passive, Honorific]);
-    r("さ", "れない", &[Passive, Negative]);
-    r("さ", "れません", &[Passive, Negative, Honorific]);
-    r("さ", "れた", &[Passive, Past]);
-    r("さ", "れました", &[Passive, Past, Honorific]);
-    r("で", "きる", &[Potential]);
-    r("で", "きます", &[Potential, Honorific]);
-    r("で", "きない", &[Potential, Negative]);
-    r("で", "きません", &[Potential, Negative, Honorific]);
-    r("で", "きた", &[Potential, Past]);
-    r("で", "きました", &[Potential, Past, Honorific]);
-    r("で", "きなかった", &[Potential, Past, Negative]);
-    r("で", "きませんでした", &[Potential, Past, Negative, Honorific]);
-    r("し", "よう", &[Volitional]);
-    r("し", "ましょう", &[Volitional, Honorific]);
-    r("す", "るだろう", &[Volitional, Darou]);
-    r("す", "るでしょう", &[Volitional, Darou, Honorific]);
-    r("し", "ないだろう", &[Volitional, Negative]);
-    r("し", "ないでしょう", &[Volitional, Negative, Honorific]);
-    r("し", "たろう", &[Volitional, Past]);
-    r("し", "ましたろう", &[Volitional, Past, Honorific]);
-    r("し", "ただろう", &[Volitional, Past, Darou]);
-    r("し", "なかっただろう", &[Volitional, Past, Negative]);
-    r("し", "なかったでしょう", &[Volitional, Past, Negative, Honorific]);
-    r("さ", "せる", &[Causative]);
-    r("し", "ながら", &[Simultaneous]);
-    r("し", "そう", &[LooksLike]);
+/// Suru conjugations without voices.
+pub(crate) fn suru_plain(mut r: impl FnMut(&'static str, &'static str, &'static str, &[Form])) {
+    r("す", "", "る", &[]);
+    r("し", "", "ろ", &[Command]);
+    r("し", "", "なさい", &[Command, Honorific]);
+    r(
+        "し",
+        "",
+        "てください",
+        &[Command, Honorific, CommandTeKudasai],
+    );
+    r("し", "", "よ", &[Command, CommandYo]);
+    r("す", "", "るな", &[Command, Negative]);
+    r("し", "", "ないでください", &[Command, Negative, Honorific]);
+    r("す", "", "りゃ", &[Hypothetical, Conversation]);
+    r("す", "", "れば", &[Hypothetical]);
+    r("し", "", "よう", &[Volitional]);
+    r("す", "", "るだろう", &[Volitional, Darou]);
+    r("す", "", "るでしょう", &[Volitional, Darou, Honorific]);
+    r("し", "", "ながら", &[Simultaneous]);
+    r("し", "", "そう", &[LooksLike]);
+    polite(|suffix, forms| r("し", "", suffix, forms));
+    negative(|suffix, forms| r("し", "", suffix, forms));
+    past(|suffix, forms| r("し", "た", suffix, forms));
 }
 
-pub(crate) fn suru_base(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
-    r("し", "", &[Stem]);
-    r("し", "て", &[Te]);
-    suru(r);
-}
-
-pub(crate) fn adjective_i(mut r: impl FnMut(&'static str, &[Form])) {
+/// Forms which attach to the dictionary form of an i-adjective.
+fn adjective_dictionary(mut r: impl FnMut(&'static str, &[Form])) {
     r("い", &[]);
     r("いです", &[Honorific]);
-    r("かった", &[Past]);
-    r("かったです", &[Past, Honorific]);
-    r("くない", &[Negative]);
-    r("くないです", &[Negative, Honorific]);
-    r("なかった", &[Past, Negative]);
-    r("なかったです", &[Past, Negative, Honorific]);
-    r("いよう", &[Volitional]);
+    r("いだろう", &[Volitional, Darou]);
+    r("いでしょう", &[Volitional, Darou, Honorific]);
 }
 
-pub(crate) fn adjective_ii(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
-    r("い", "い", &[]);
-    r("い", "いです", &[Honorific]);
-    r("よ", "かった", &[Past]);
-    r("よ", "かったです", &[Past, Honorific]);
-    r("よ", "くない", &[Negative]);
-    r("よ", "くないです", &[Negative, Honorific]);
-    r("よ", "なかった", &[Past, Negative]);
-    r("よ", "なかったです", &[Past, Negative, Honorific]);
-    r("い", "いよう", &[Volitional]);
+/// Forms which attach to the stem of an i-adjective.
+fn adjective_stem(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    r("", "く", &[Stem]);
+    r("", "くて", &[Te]);
+    r("", "かったです", &[Past, Honorific]);
+    r("", "くないです", &[Negative, Honorific]);
+    r("", "くなかったです", &[Past, Negative, Honorific]);
+    r("", "ければ", &[Hypothetical]);
+    r("", "かろう", &[Volitional]);
+    negative(|suffix, forms| r("く", suffix, forms));
+    past(|suffix, forms| r("かった", suffix, forms));
 }
 
-pub(crate) fn adjective_na(mut r: impl FnMut(&'static str, &[Form])) {
-    r("だ", &[]);
-    r("です", &[Honorific]);
-    r("だった", &[Past]);
-    r("でした", &[Past, Honorific]);
-    r("ではない", &[Negative]);
-    r("ではありません", &[Negative, Honorific]);
-    r("ではなかった", &[Past, Negative]);
-    r("ではありませんでした", &[Past, Negative, Honorific]);
+pub(crate) fn adjective_i(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    adjective_dictionary(|suffix, forms| r("", suffix, forms));
+    adjective_stem(&mut r);
+    r("", "そう", &[LooksLike]);
+}
+
+pub(crate) fn adjective_ii(mut r: impl FnMut(&'static str, &'static str, &'static str, &[Form])) {
+    adjective_dictionary(|suffix, forms| r("い", "", suffix, forms));
+    adjective_stem(|prefix, suffix, forms| r("よ", prefix, suffix, forms));
+    r("よ", "", "さそう", &[LooksLike]);
+}
+
+pub(crate) fn adjective_na(mut r: impl FnMut(&'static str, &'static str, &[Form])) {
+    r("", "だ", &[]);
+    r("", "です", &[Honorific]);
+    r("", "に", &[Stem]);
+    r("", "で", &[Te]);
+    r("", "でした", &[Past, Honorific]);
+    r("", "でしたら", &[Conditional, Honorific]);
+    r("", "なら", &[Hypothetical]);
+    r("", "だろう", &[Volitional, Darou]);
+    r("", "でしょう", &[Volitional, Darou, Honorific]);
+    r("", "そう", &[LooksLike]);
+    past(|suffix, forms| r("だった", suffix, forms));
+
+    r("では", "ありません", &[Negative, Honorific]);
+    r("では", "ありませんでした", &[Past, Negative, Honorific]);
+    negative(|suffix, forms| r("では", suffix, forms));
+}
+
+/// The negatives of a na-adjective, with では contracted to じゃ.
+pub(crate) fn adjective_na_ja(mut r: impl FnMut(&'static str, &[Form])) {
+    r("ありません", &[Negative, Honorific]);
+    r("ありませんでした", &[Past, Negative, Honorific]);
+    negative(r);
 }
 
 /// Helper to construct a particular [`Inflection`].

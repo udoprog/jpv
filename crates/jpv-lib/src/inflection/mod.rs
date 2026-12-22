@@ -65,9 +65,9 @@ macro_rules! form {
 
 form! {
     pub enum Form {
-        {Stem, "stem", "stem / infinite", None},
-        {Honorific, "敬語", "敬語 (ていご) honorific speech", None},
-        {Negative, "not", "not doing ~, the absense of ~", None},
+        {Stem, "stem", "stem / infinitive, adverb of an adjective", None},
+        {Honorific, "敬語", "敬語 (けいご) honorific speech", None},
+        {Negative, "not", "not doing ~, the absence of ~", None},
         {Te, "～て", "～te form, by itself acts as a command", Some("https://www.tofugu.com/japanese-grammar/te-form/")},
         {TeAru, "～てある", "～てある, resulting, is / has been done", Some("https://www.tofugu.com/japanese-grammar/tearu/")},
         {TeIru, "～ている", "～ている, progressive, shows that something is currently happening or ongoing", Some("https://www.tofugu.com/japanese-grammar/verb-continuous-form-teiru/")},

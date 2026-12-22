@@ -8,10 +8,13 @@ pub(crate) struct Godan {
     pub(super) te: &'static str,
     /// The contraction of ては which ～ちゃう attaches to.
     pub(super) chau: &'static str,
+    /// The contraction of ておく, without its く.
+    pub(super) toku: &'static str,
     pub(super) past: &'static str,
-    pub(super) tara: &'static str,
+    /// The stem which ます and なさい attach to.
+    pub(super) polite: &'static str,
+    pub(super) command: &'static str,
     pub(super) kya: Option<&'static str>,
-    pub(super) nake_kya: Option<&'static str>,
 }
 
 /// The U godan table.
@@ -23,10 +26,11 @@ pub(super) static U: &Godan = &Godan {
     o: "お",
     te: "って",
     chau: "っちゃ",
+    toku: "っと",
     past: "った",
-    tara: "ったら",
+    polite: "い",
+    command: "え",
     kya: Some("やぁ"),
-    nake_kya: Some("なけやぁ"),
 };
 
 /// The U special godan table.
@@ -38,10 +42,11 @@ pub(super) static US: &Godan = &Godan {
     o: "お",
     te: "うて",
     chau: "うちゃ",
+    toku: "うと",
     past: "うた",
-    tara: "うたら",
+    polite: "い",
+    command: "え",
     kya: Some("やぁ"),
-    nake_kya: Some("なけやぁ"),
 };
 
 /// The TSU godan table.
@@ -53,10 +58,11 @@ pub(super) static TSU: &Godan = &Godan {
     o: "と",
     te: "って",
     chau: "っちゃ",
+    toku: "っと",
     past: "った",
-    tara: "ったら",
+    polite: "ち",
+    command: "て",
     kya: None,
-    nake_kya: None,
 };
 
 /// The RU godan table.
@@ -68,10 +74,26 @@ pub(super) static RU: &Godan = &Godan {
     o: "ろ",
     te: "って",
     chau: "っちゃ",
+    toku: "っと",
     past: "った",
-    tara: "ったら",
+    polite: "り",
+    command: "れ",
     kya: Some("りゃ"),
-    nake_kya: Some("なけりゃ"),
+};
+/// The RU godan table for honorific verbs like くださる.
+pub(super) static ARU: &Godan = &Godan {
+    a: "ら",
+    i: "り",
+    u: "る",
+    e: "れ",
+    o: "ろ",
+    te: "って",
+    chau: "っちゃ",
+    toku: "っと",
+    past: "った",
+    polite: "い",
+    command: "い",
+    kya: Some("りゃ"),
 };
 /// The KU godan table.
 pub(super) static KU: &Godan = &Godan {
@@ -82,10 +104,11 @@ pub(super) static KU: &Godan = &Godan {
     o: "こ",
     te: "いて",
     chau: "いちゃ",
+    toku: "いと",
     past: "いた",
-    tara: "いたら",
+    polite: "き",
+    command: "け",
     kya: Some("きゃ"),
-    nake_kya: Some("なけきゃ"),
 };
 /// The GU godan table.
 pub(super) static GU: &Godan = &Godan {
@@ -96,10 +119,11 @@ pub(super) static GU: &Godan = &Godan {
     o: "ご",
     te: "いで",
     chau: "いじゃ",
+    toku: "いど",
     past: "いだ",
-    tara: "いだら",
+    polite: "ぎ",
+    command: "げ",
     kya: None,
-    nake_kya: None,
 };
 /// The MU godan table.
 pub(super) static MU: &Godan = &Godan {
@@ -110,10 +134,11 @@ pub(super) static MU: &Godan = &Godan {
     o: "も",
     te: "んで",
     chau: "んじゃ",
+    toku: "んど",
     past: "んだ",
-    tara: "んだら",
+    polite: "み",
+    command: "め",
     kya: None,
-    nake_kya: None,
 };
 /// The BU godan table.
 pub(super) static BU: &Godan = &Godan {
@@ -124,10 +149,11 @@ pub(super) static BU: &Godan = &Godan {
     o: "ぼ",
     te: "んで",
     chau: "んじゃ",
+    toku: "んど",
     past: "んだ",
-    tara: "んだら",
+    polite: "び",
+    command: "べ",
     kya: None,
-    nake_kya: None,
 };
 /// The NU godan table.
 pub(super) static NU: &Godan = &Godan {
@@ -138,10 +164,11 @@ pub(super) static NU: &Godan = &Godan {
     o: "の",
     te: "んで",
     chau: "んじゃ",
+    toku: "んど",
     past: "んだ",
-    tara: "んだら",
+    polite: "に",
+    command: "ね",
     kya: None,
-    nake_kya: None,
 };
 /// The SU godan table.
 pub(super) static SU: &Godan = &Godan {
@@ -152,10 +179,11 @@ pub(super) static SU: &Godan = &Godan {
     o: "そ",
     te: "して",
     chau: "しちゃ",
+    toku: "しと",
     past: "した",
-    tara: "したら",
+    polite: "し",
+    command: "せ",
     kya: None,
-    nake_kya: None,
 };
 /// The IKU/YUKU godan table.
 pub(super) static IKU: &Godan = &Godan {
@@ -166,8 +194,9 @@ pub(super) static IKU: &Godan = &Godan {
     o: "こ",
     te: "って",
     chau: "っちゃ",
+    toku: "っと",
     past: "った",
-    tara: "ったら",
+    polite: "き",
+    command: "け",
     kya: Some("きゃ"),
-    nake_kya: Some("なけきゃ"),
 };
