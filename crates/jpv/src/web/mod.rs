@@ -404,8 +404,13 @@ impl IntoResponse for RequestError {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "indexes are opened from the disk"
+)]
 mod tests {
     use std::net::SocketAddr;
+    use std::path::Path;
 
     use axum::body::to_bytes;
     use axum::response::IntoResponse;
@@ -417,6 +422,7 @@ mod tests {
     use lib::reporter::EmptyReporter;
     use lib::token::Token;
     use musli::reader::SliceReader;
+    use terrarium::Memory;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::tungstenite::Message;
@@ -434,8 +440,8 @@ mod tests {
         };
         config.indexes.get_mut("jmdict").unwrap().path = Some("/JMdict_e.gz".to_owned());
 
-        let dir = tempfile::tempdir().unwrap();
-        let (background, _state, _receiver) = service(dir.path(), config.clone());
+        let (background, _state, _receiver) =
+            service(Memory::new().into(), Path::new("/jpv"), config.clone());
 
         let mut tasks = Tasks::new();
         let (_shutdown, completion) = tasks.unique_task(TaskName::Build("jmdict".into())).unwrap();
@@ -477,8 +483,8 @@ mod tests {
         const OK: &str = "HTTP/1.1 200 OK";
         const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden";
 
-        let dir = tempfile::tempdir().unwrap();
-        let (background, _state, _receiver) = service(dir.path(), Config::default());
+        let (background, _state, _receiver) =
+            service(Memory::new().into(), Path::new("/jpv"), Config::default());
         let addr = serve(background).await;
         let port = addr.port();
 
@@ -508,8 +514,8 @@ mod tests {
 
     #[tokio::test]
     async fn failed_request_keeps_the_connection() {
-        let dir = tempfile::tempdir().unwrap();
-        let (background, _state, _receiver) = service(dir.path(), Config::default());
+        let (background, _state, _receiver) =
+            service(Memory::new().into(), Path::new("/jpv"), Config::default());
         let addr = serve(background).await;
 
         let stream = TcpStream::connect(addr).await.unwrap();

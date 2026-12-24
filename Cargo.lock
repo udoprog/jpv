@@ -1865,6 +1865,7 @@ dependencies = [
  "serde_json",
  "slab",
  "tempfile",
+ "terrarium",
  "tokio",
  "tokio-dbus",
  "tokio-stream",
@@ -1899,6 +1900,8 @@ dependencies = [
  "musli-zerocopy",
  "relative-path",
  "serde",
+ "terrarium",
+ "terrarium-core",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "xmlparser",
@@ -3581,6 +3584,23 @@ dependencies = [
  "rustix",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "terrarium"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0888710cbf60a655748de96272b83b34db9131c0e4e754e3f7da0543d9eee2d3"
+dependencies = [
+ "libc",
+ "terrarium-core",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "terrarium-core"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0fdcc7b317041c57557430e79b23494af16bbb950f39b99d4f8b52e73745057"
 
 [[package]]
 name = "thiserror"

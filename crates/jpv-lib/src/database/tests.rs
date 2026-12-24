@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
+use terrarium::Filesystem;
 
 use crate::config::Config;
 use crate::data::open_from_args;
@@ -1025,13 +1026,14 @@ fn damaged_installed_indexes_are_skipped() -> Result<()> {
     fs::write(dirs.index_path("renamed"), &renamed)?;
     fs::write(dirs.index_path("jmdict"), good)?;
 
+    let real = Filesystem::from(terrarium::Real);
     let config = Config::default();
-    let db = Database::open(open_from_args(&[], &dirs)?, &config)?;
+    let db = Database::open(open_from_args(&real, &[], &dirs)?, &config)?;
     assert_eq!(db.installed()?, HashSet::from(["jmdict".to_owned()]));
     assert_eq!(db.search("猫")?.phrases.len(), 1);
 
     // An index which was asked for has to open.
-    assert!(open_from_args(&[dirs.index_path("missing")], &dirs).is_err());
+    assert!(open_from_args(&real, &[dirs.index_path("missing")], &dirs).is_err());
     Ok(())
 }
 

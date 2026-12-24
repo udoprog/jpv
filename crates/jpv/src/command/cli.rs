@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
-use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -13,6 +12,7 @@ use lib::data;
 use lib::database::{Database, Entry, Id};
 use lib::inflection;
 use lib::{Dirs, Form, Furigana, PartOfSpeech};
+use terrarium::{Filesystem, OpenOptions};
 
 use super::{Message, Result};
 use crate::Args;
@@ -69,6 +69,7 @@ enum OutputFormat {
 pub(crate) async fn run(
     args: &Args,
     cli_args: &CliArgs,
+    fs: &Filesystem,
     dirs: &Dirs,
     config: Config,
 ) -> Result<()> {
@@ -90,13 +91,18 @@ pub(crate) async fn run(
     }
 
     let indexes =
-        data::open_from_args(&args.index[..], dirs).context(Message::OpeningDatabaseFiles)?;
+        data::open_from_args(fs, &args.index[..], dirs).context(Message::OpeningDatabaseFiles)?;
     let db = Database::open(indexes, &config).context(Message::OpeningDatabase)?;
 
     if let Some(path) = &cli_args.long {
         let ids = db.all().context(Message::ListingEntries)?;
 
-        let mut f = fs::File::create(path).with_context(|| Message::Creating(path.clone()))?;
+        let mut f = fs
+            .open_with(
+                path,
+                OpenOptions::new().write(true).create(true).truncate(true),
+            )
+            .with_context(|| Message::Creating(path.clone()))?;
 
         let mut uniq = HashSet::new();
 
@@ -395,6 +401,10 @@ fn maybe_furigana(furigana: Furigana<'_>, do_furigana: bool) -> impl fmt::Displa
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "indexes are opened from the disk"
+)]
 mod tests {
     use std::fs;
 

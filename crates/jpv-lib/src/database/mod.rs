@@ -4,6 +4,10 @@ mod analyze_glossary;
 mod stored;
 mod string_indexer;
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "indexes are opened from the disk"
+)]
 mod tests;
 
 use std::borrow::Cow;

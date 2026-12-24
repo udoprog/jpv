@@ -3,7 +3,7 @@ name = "jpv"
 version = "0.1.5"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2021"
-rust-version = "1.95"
+rust-version = "1.100.1"
 description = "Japanese Dictionary by John-John Tedro"
 documentation = "https://docs.rs/jpv"
 readme = "README.md"
@@ -58,6 +58,7 @@ tokio-stream = "0.1.15"
 directories = "6.0.0"
 reinstallme = { version = "0.1.0", features = ["reinstall"], optional = true }
 because = "0.2.2"
+terrarium = { version = "0.10", default-features = false, features = ["std", "alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 tokio-dbus = { version = "0.2.4", optional = true }
@@ -78,6 +79,7 @@ winres = "0.1.12"
 [dev-dependencies]
 anyhow = "1.0.75"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+terrarium = { version = "0.10", default-features = false, features = ["std", "alloc", "memory"] }
 tokio-tungstenite = "0.29"
 
 [package.metadata.generate-rpm]

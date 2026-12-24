@@ -6,6 +6,7 @@ use clap::Parser;
 use lib::config::Config;
 use lib::reporter::EmptyReporter;
 use lib::Dirs;
+use terrarium::Filesystem;
 
 use super::{Message, Result};
 use crate::background::{Cancel, DownloadOverrides};
@@ -27,6 +28,7 @@ pub(crate) struct BuildArgs {
 pub(crate) async fn run(
     _: &Args,
     build_args: &BuildArgs,
+    fs: &Filesystem,
     dirs: &Dirs,
     config: Config,
 ) -> Result<()> {
@@ -47,6 +49,7 @@ pub(crate) async fn run(
     for to_download in to_download {
         let tracing_reporter = Arc::new(EmptyReporter);
         crate::background::build(
+            fs,
             tracing_reporter,
             &Cancel::default(),
             dirs,

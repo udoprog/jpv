@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::{self, Utf8Error};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,8 +17,10 @@ use lib::database::{self, Database, Input};
 use lib::reporter::Reporter;
 use lib::token::Token;
 use lib::{api, data, Dirs};
-use tempfile::{NamedTempFile, PersistError};
-use tokio::fs;
+use rand::distr::{Alphanumeric, SampleString};
+#[cfg(unix)]
+use terrarium::unix::OpenOptionsExt;
+use terrarium::{Filesystem, OpenOptions};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinError;
@@ -121,7 +123,6 @@ pub(crate) enum Message {
 #[derive(Debug, because::Source)]
 pub(crate) enum Source {
     Io(io::Error),
-    Persist(PersistError),
     Join(JoinError),
     Utf8(Utf8Error),
     Toml(lib::toml::ser::Error),
@@ -180,6 +181,7 @@ pub(crate) enum BackgroundEvent {
 }
 
 struct Shared {
+    fs: Filesystem,
     dirs: Dirs,
     tesseract: Option<StdMutex<tesseract::Tesseract>>,
     ocr: AtomicBool,
@@ -200,7 +202,9 @@ pub struct Background {
 }
 
 impl Background {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        fs: Filesystem,
         dirs: Dirs,
         channel: UnboundedSender<BackgroundEvent>,
         config: Config,
@@ -217,6 +221,7 @@ impl Background {
 
         let background = Self {
             shared: Arc::new(Shared {
+                fs,
                 dirs,
                 tesseract,
                 ocr,
@@ -231,6 +236,11 @@ impl Background {
         };
 
         (background, State { current: sender })
+    }
+
+    /// The filesystem everything but the indexes is read from.
+    pub(crate) fn fs(&self) -> &Filesystem {
+        &self.shared.fs
     }
 
     /// Get tesseract API handle.
@@ -441,7 +451,7 @@ impl Background {
             }
 
             move || {
-                let indexes = data::open_from_args(&indexes, &shared.dirs)
+                let indexes = data::open_from_args(&shared.fs, &indexes, &shared.dirs)
                     .context(Message::OpeningDatabaseFiles)?;
                 Database::open(indexes, &config).context(Message::OpeningDatabase)
             }
@@ -464,7 +474,7 @@ impl Background {
     /// Save `config` and start using it. If it cannot be saved, the previous
     /// one stays in use.
     async fn save_config(&self, config: Config, args: &Args, state: &State) -> Result<()> {
-        self.write_config(config.clone())
+        self.write_config(&config)
             .await
             .context(Message::SavingConfigurationToDisk)?;
 
@@ -480,28 +490,15 @@ impl Background {
         Ok(())
     }
 
-    async fn write_config(&self, config: Config) -> Result<()> {
+    async fn write_config(&self, config: &Config) -> Result<()> {
         let path = self.shared.dirs.config_path();
-        let config_dir = self.shared.dirs.config_dir().to_owned();
 
-        ensure_parent_dir(&path).await?;
+        let config =
+            lib::toml::to_string_pretty(config).context(Message::SerializingConfiguration)?;
 
-        tokio::task::spawn_blocking(move || {
-            let config =
-                lib::toml::to_string_pretty(&config).context(Message::SerializingConfiguration)?;
-
-            let mut tempfile = NamedTempFile::new_in(&config_dir)
-                .with_context(|| Message::Writing(path.clone()))?;
-            std::io::copy(&mut config.as_bytes(), &mut tempfile)
-                .with_context(|| Message::Writing(path.clone()))?;
-            tempfile
-                .persist(&path)
-                .with_context(|| Message::Writing(path.clone()))?;
-            tracing::info!("Wrote new configuration to {}", path.display());
-            Ok(())
-        })
-        .await
-        .context(Message::BlockingTask)?
+        write_atomic(&self.shared.fs, &path, config).await?;
+        tracing::info!("Wrote new configuration to {}", path.display());
+        Ok(())
     }
 
     /// Handle a background event.
@@ -597,7 +594,14 @@ impl Background {
                             let result = cancellable(
                                 &cancel,
                                 shutdown,
-                                build(reporter.clone(), &cancel, &shared.dirs, &to_download, force),
+                                build(
+                                    &shared.fs,
+                                    reporter.clone(),
+                                    &cancel,
+                                    &shared.dirs,
+                                    &to_download,
+                                    force,
+                                ),
                             )
                             .await;
 
@@ -714,13 +718,20 @@ pub fn config_to_download(
 /// Build the database in the background.
 #[must_use = "Must check that the build completed before proceeding"]
 pub(crate) async fn build(
+    fs: &Filesystem,
     reporter: Arc<dyn Reporter>,
     cancel: &Cancel,
     dirs: &Dirs,
     download: &ToDownload,
     force: bool,
 ) -> Result<bool> {
-    ensure_parent_dir(&download.index_path).await?;
+    tokio::task::spawn_blocking({
+        let fs = fs.clone();
+        let path = download.index_path.clone();
+        move || ensure_parent_dir(&fs, &path).map(drop)
+    })
+    .await
+    .context(Message::BlockingTask)??;
 
     let result = lib::data::open(&download.index_path);
 
@@ -757,6 +768,7 @@ pub(crate) async fn build(
     }
 
     let (path, data) = read_or_download(
+        fs,
         &*reporter,
         cancel,
         download.path.as_deref(),
@@ -772,6 +784,7 @@ pub(crate) async fn build(
     let glosses = match &download.glosses {
         Some(glosses) => {
             let (path, data) = read_or_download(
+                fs,
                 &*reporter,
                 cancel,
                 glosses.path.as_deref(),
@@ -838,7 +851,7 @@ pub(crate) async fn build(
 
     // Replaced in one step, so that an interrupted save leaves the previous
     // index in place rather than a truncated one.
-    write_atomic(&download.index_path, buf.as_slice().to_vec())
+    write_atomic(fs, &download.index_path, buf.as_slice().to_vec())
         .await
         .with_context(|| Message::Path(download.index_path.to_path_buf()))?;
 
@@ -903,19 +916,16 @@ where
     }
 }
 
-async fn write_atomic<T>(path: &Path, data: T) -> Result<T>
+async fn write_atomic<T>(fs: &Filesystem, path: &Path, data: T) -> Result<T>
 where
     T: 'static + Send + AsRef<[u8]>,
 {
-    let parent = ensure_parent_dir(path).await?.to_owned();
+    let fs = fs.clone();
     let path = path.to_owned();
 
     tokio::task::spawn_blocking(move || {
-        let mut file =
-            NamedTempFile::new_in(parent).with_context(|| Message::Writing(path.clone()))?;
-        std::io::Write::write_all(&mut file, data.as_ref())
-            .with_context(|| Message::Writing(path.clone()))?;
-        file.persist(&path)
+        let parent = ensure_parent_dir(&fs, &path)?;
+        replace(&fs, parent, &path, data.as_ref())
             .with_context(|| Message::Writing(path.clone()))?;
         Ok(data)
     })
@@ -923,7 +933,59 @@ where
     .context(Message::BlockingTask)?
 }
 
+/// How many names to try for a temporary file.
+const TEMPORARY_NAMES: usize = 1 << 16;
+
+/// Write `data` to a temporary file in `parent`, which only its owner can
+/// access, and rename it to `path`. It is removed if that fails.
+fn replace(fs: &Filesystem, parent: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+
+    for _ in 0..TEMPORARY_NAMES {
+        let name = Alphanumeric.sample_string(&mut rand::rng(), 6);
+        let temporary = parent.join(format!(".tmp{name}"));
+
+        let mut file = match fs.open_with(&temporary, &options) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(at_path(e, &temporary)),
+        };
+
+        let result = file.write_all(data).map_err(|e| at_path(e, &temporary));
+        // Closed first, since an open file can keep it from being renamed.
+        drop(file);
+
+        let result = result.and_then(|()| {
+            fs.rename(&temporary, path).map_err(|e| {
+                io::Error::new(e.kind(), format!("failed to persist temporary file: {e}"))
+            })
+        });
+
+        if result.is_err() {
+            let _ = fs.remove_file(&temporary);
+        }
+
+        return result;
+    }
+
+    Err(at_path(
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "too many temporary files exist",
+        ),
+        parent,
+    ))
+}
+
+fn at_path(error: io::Error, path: &Path) -> io::Error {
+    io::Error::new(error.kind(), format!("{error} at path {path:?}"))
+}
+
 async fn read_or_download(
+    fs: &Filesystem,
     reporter: &dyn Reporter,
     cancel: &Cancel,
     path: Option<&Path>,
@@ -932,7 +994,7 @@ async fn read_or_download(
     force: bool,
 ) -> Result<(PathBuf, Vec<u8>)> {
     if let Some(path) = path {
-        let (len, data) = read_gzip(path).await?;
+        let (len, data) = read_gzip(fs, path).await?;
         reporter.instrument_end(len);
         return Ok((path.to_owned(), data));
     }
@@ -944,8 +1006,8 @@ async fn read_or_download(
     let hash = crate::hash::hash(url);
     let path = dirs.cache_dir(format!("{hash:08x}-{name}"));
 
-    if !force && path.is_file() {
-        match read_gzip(&path).await {
+    if !force && fs.is_file(&path) {
+        match read_gzip(fs, &path).await {
             Ok((len, data)) => {
                 reporter.instrument_end(len);
                 return Ok((path, data));
@@ -964,7 +1026,7 @@ async fn read_or_download(
         // dictionary is never read back.
         let data = gunzip(bytes.clone()).await?;
         cancel.ensure_running()?;
-        let bytes = write_atomic(&path, bytes).await?;
+        let bytes = write_atomic(fs, &path, bytes).await?;
         Ok::<_, Error>((bytes.len(), data))
     }
     .await
@@ -978,10 +1040,14 @@ async fn read_or_download(
 }
 
 /// Read a gzip file, returning its size on disk and its decompressed content.
-async fn read_gzip(path: &Path) -> Result<(usize, Vec<u8>)> {
-    let bytes = fs::read(path)
-        .await
-        .with_context(|| Message::Reading(path.to_owned()))?;
+async fn read_gzip(fs: &Filesystem, path: &Path) -> Result<(usize, Vec<u8>)> {
+    let bytes = tokio::task::spawn_blocking({
+        let fs = fs.clone();
+        let path = path.to_owned();
+        move || fs.read(&path).context(Message::Reading(path))
+    })
+    .await
+    .context(Message::BlockingTask)??;
     let len = bytes.len();
     let data = gunzip(bytes.into())
         .await
@@ -1070,20 +1136,19 @@ async fn fetch(reporter: &dyn Reporter, url: &str, timeouts: Timeouts) -> Result
     Ok(data)
 }
 
-async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
+fn ensure_parent_dir<'a>(fs: &Filesystem, path: &'a Path) -> Result<&'a Path> {
     let Some(parent) = path.parent() else {
         return Err(Message::MissingParent(path.to_owned()).into());
     };
 
-    let is_dir = match fs::metadata(parent).await {
+    let is_dir = match fs.metadata(parent) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Ok(metadata) if !metadata.is_dir() => false,
         _ => true,
     };
 
     if !is_dir {
-        fs::create_dir_all(parent)
-            .await
+        fs.create_dir_all(parent)
             .with_context(|| Message::Creating(parent.to_owned()))?;
     }
 
@@ -1091,6 +1156,11 @@ async fn ensure_parent_dir(path: &Path) -> Result<&Path> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "indexes are opened from the disk"
+)]
 pub(crate) mod tests {
     use std::io::Write;
     use std::path::Path;
@@ -1102,6 +1172,7 @@ pub(crate) mod tests {
     use lib::database::Database;
     use lib::reporter::EmptyReporter;
     use lib::Dirs;
+    use terrarium::{Filesystem, Memory};
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::{
@@ -1111,6 +1182,11 @@ pub(crate) mod tests {
     use crate::system::SystemEvents;
     use crate::tasks::Tasks;
     use crate::Args;
+
+    /// Building and opening an index needs the disk, since it is memory mapped.
+    fn real() -> Filesystem {
+        Filesystem::from(terrarium::Real)
+    }
 
     fn kradfile_gz() -> Vec<u8> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -1139,6 +1215,7 @@ pub(crate) mod tests {
         let download = kradfile(dir.path());
 
         assert!(build(
+            &real(),
             Arc::new(EmptyReporter),
             &Cancel::default(),
             &dirs,
@@ -1152,11 +1229,16 @@ pub(crate) mod tests {
         let cancel = Cancel::default();
         cancel.set();
 
-        assert!(
-            build(Arc::new(EmptyReporter), &cancel, &dirs, &download, true)
-                .await
-                .is_err()
-        );
+        assert!(build(
+            &real(),
+            Arc::new(EmptyReporter),
+            &cancel,
+            &dirs,
+            &download,
+            true
+        )
+        .await
+        .is_err());
         assert_eq!(std::fs::read(&download.index_path).unwrap(), built);
 
         let parent = download.index_path.parent().unwrap();
@@ -1171,7 +1253,17 @@ pub(crate) mod tests {
 
         let cancel = Cancel::default();
 
-        let build = || build(Arc::new(EmptyReporter), &cancel, &dirs, &download, false);
+        let fs = real();
+        let build = || {
+            build(
+                &fs,
+                Arc::new(EmptyReporter),
+                &cancel,
+                &dirs,
+                &download,
+                false,
+            )
+        };
 
         assert!(build().await.unwrap());
         let built = std::fs::read(&download.index_path).unwrap();
@@ -1254,9 +1346,10 @@ pub(crate) mod tests {
         command: None,
     };
 
-    /// A service with its directories in `dir`, whose events are left to the
+    /// A service with its directories in `dir` of `fs`, whose events are left to the
     /// caller to handle.
     pub(crate) fn service(
+        fs: Filesystem,
         dir: &Path,
         config: Config,
     ) -> (Background, State, UnboundedReceiver<BackgroundEvent>) {
@@ -1266,6 +1359,7 @@ pub(crate) mod tests {
         let (channel, receiver) = tokio::sync::mpsc::unbounded_channel();
 
         let (background, state) = Background::new(
+            fs,
             Dirs::in_root(dir),
             channel,
             config,
@@ -1294,7 +1388,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dirs = Dirs::in_root(dir.path());
         let mut config = kradfile_config(dir.path());
-        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let (background, state, mut receiver) = service(real(), dir.path(), config.clone());
         let mut tasks = Tasks::new();
 
         background.install(Install::default());
@@ -1324,7 +1418,7 @@ pub(crate) mod tests {
         let text = std::fs::read_to_string(dirs.config_path()).unwrap();
         assert!(!text.contains("installing"), "{text}");
 
-        let loaded = Config::load(&dirs).unwrap();
+        let loaded = Config::load(&real(), &dirs).unwrap();
         assert!(loaded.is_enabled("kradfile"));
         assert_eq!(loaded, saved);
 
@@ -1335,14 +1429,83 @@ pub(crate) mod tests {
         assert_eq!(background.config(), saved);
     }
 
+    /// The names of what is in `dir`.
+    fn names_in(fs: &Filesystem, dir: &Path) -> Vec<String> {
+        fs.read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn interrupted_save_keeps_the_old_configuration() {
+        let memory = Memory::new();
+        let fs = Filesystem::from(memory.clone());
+        let root = Path::new("/jpv");
+        let dirs = Dirs::in_root(root);
+
+        let old = config();
+        let (background, state, _receiver) = service(fs.clone(), root, old.clone());
+        background
+            .save_config(old.clone(), &ARGS, &state)
+            .await
+            .unwrap();
+
+        let mut new = old.clone();
+        new.ocr = false;
+
+        // Fail each change made to the filesystem in turn, until none is left.
+        let mut failures = 0;
+
+        loop {
+            let _ = memory.fail(failures, 1);
+
+            let Err(error) = background.save_config(new.clone(), &ARGS, &state).await else {
+                break;
+            };
+
+            assert_eq!(error.to_string(), "Saving configuration to disk");
+            assert_eq!(background.config(), old);
+            assert_eq!(Config::load(&fs, &dirs).unwrap(), old);
+            assert_eq!(names_in(&fs, dirs.config_dir()), ["config.toml"]);
+            failures += 1;
+            assert!(failures < 10, "saving should succeed at some point");
+        }
+
+        // Creating, writing and renaming the temporary file.
+        assert!(failures >= 3, "{failures}");
+        let _ = memory.fail(0, 0);
+        assert_eq!(background.config(), new);
+        assert_eq!(Config::load(&fs, &dirs).unwrap(), new);
+        assert_eq!(names_in(&fs, dirs.config_dir()), ["config.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn saved_configuration_is_private() {
+        use terrarium::unix::PermissionsExt;
+
+        let fs = Filesystem::from(Memory::new());
+        let root = Path::new("/jpv");
+        let (background, state, _receiver) = service(fs.clone(), root, config());
+        background
+            .save_config(config(), &ARGS, &state)
+            .await
+            .unwrap();
+
+        let metadata = fs.metadata(Dirs::in_root(root).config_path()).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
+
     #[tokio::test]
     async fn failed_save_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
+        let memory = Memory::new();
         // Nothing can be written inside of a file, not even by root.
-        std::fs::write(dir.path().join("config"), b"").unwrap();
+        memory.put("/jpv/config", b"").unwrap();
 
-        let config = kradfile_config(dir.path());
-        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let config = config();
+        let (background, state, mut receiver) =
+            service(memory.into(), Path::new("/jpv"), config.clone());
         let mut tasks = Tasks::new();
 
         let mut changed = config.clone();
@@ -1378,7 +1541,7 @@ pub(crate) mod tests {
     async fn build_with_nothing_to_do_is_not_left_installing() {
         let dir = tempfile::tempdir().unwrap();
         let config = kradfile_config(dir.path());
-        let (background, state, mut receiver) = service(dir.path(), config);
+        let (background, state, mut receiver) = service(real(), dir.path(), config);
         let mut tasks = Tasks::new();
 
         // The second one finds the index of the first.
@@ -1403,7 +1566,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("data"), b"").unwrap();
 
         let config = kradfile_config(dir.path());
-        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let (background, state, mut receiver) = service(real(), dir.path(), config.clone());
         let mut tasks = Tasks::new();
 
         assert!(background
@@ -1514,6 +1677,7 @@ pub(crate) mod tests {
             };
 
             soon(build(
+                &real(),
                 Arc::new(EmptyReporter),
                 &Cancel::default(),
                 &Dirs::in_root(dir),
@@ -1617,7 +1781,7 @@ pub(crate) mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let (url, mut answered) = serve([answer]).await;
                 let config = url_config(dir.path(), &url);
-                let (background, state, mut receiver) = service(dir.path(), config);
+                let (background, state, mut receiver) = service(real(), dir.path(), config);
                 let mut tasks = Tasks::new();
 
                 background.install(Install::default());
@@ -1644,7 +1808,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (url, mut answered) = serve([Answer::Stall]).await;
             let config = url_config(dir.path(), &url);
-            let (background, state, mut receiver) = service(dir.path(), config);
+            let (background, state, mut receiver) = service(real(), dir.path(), config);
             let mut tasks = Tasks::new();
 
             background.install(Install::default());
@@ -1667,7 +1831,7 @@ pub(crate) mod tests {
             config.indexes.insert("a0".to_owned(), local.clone());
             config.indexes.insert("z9".to_owned(), local);
 
-            let (background, state, mut receiver) = service(dir.path(), config);
+            let (background, state, mut receiver) = service(real(), dir.path(), config);
             let mut tasks = Tasks::new();
 
             for filter in [Some(vec!["kradfile".to_owned()]), None] {
@@ -1712,7 +1876,7 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let config = kradfile_config(dir.path());
-        let (background, state, mut receiver) = service(dir.path(), config.clone());
+        let (background, state, mut receiver) = service(real(), dir.path(), config.clone());
 
         let mut clients = tokio::task::JoinSet::new();
 
@@ -1759,7 +1923,7 @@ pub(crate) mod tests {
 
         assert!(background.config().capture_clipboard);
         assert!(
-            Config::load(&Dirs::in_root(dir.path()))
+            Config::load(&real(), &Dirs::in_root(dir.path()))
                 .unwrap()
                 .capture_clipboard
         );

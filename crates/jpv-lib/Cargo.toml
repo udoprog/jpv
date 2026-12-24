@@ -28,12 +28,14 @@ encoding_rs = "0.8.33"
 memchr = "2.7.2"
 because = "0.2.2"
 bumpalo = "3.20.4"
+terrarium-core = "1.0.0"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 memmap2 = { version = "0.9.12", optional = true }
 
 [dev-dependencies]
 anyhow = "1.0.105"
+terrarium = { version = "0.10", default-features = false, features = ["std", "alloc", "memory"] }
 
 [features]
 memmap = ["dep:memmap2"]

@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a build script writes to the disk"
+)]
+
 use anyhow::{anyhow, Context, Result};
 use std::env;
 use std::fs;

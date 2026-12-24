@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+#[cfg(any(unix, windows))]
 use because::Context;
 use musli::{Decode, Encode};
 use serde::{Deserialize, Serialize};
+#[cfg(any(unix, windows))]
+use terrarium_core::Filesystem;
 
+#[cfg(any(unix, windows))]
 use crate::Dirs;
 
 const JMDICT_URL: &str = "http://ftp.edrdg.org/pub/Nihongo/JMdict_e_examp.gz";
@@ -38,6 +41,10 @@ pub struct Error {
 }
 
 #[derive(because::Message)]
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, reason = "only used where there is a filesystem")
+)]
 enum Message {
     #[message("Invalid index format")]
     InvalidIndexFormat,
@@ -48,6 +55,10 @@ enum Message {
 }
 
 #[derive(Debug, because::Source)]
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, reason = "only used where there is a filesystem")
+)]
 enum Source {
     Io(io::Error),
     Toml(toml::de::Error),
@@ -238,11 +249,14 @@ fn default_ocr() -> bool {
 }
 
 impl Config {
-    pub fn load(dirs: &Dirs) -> Result<Self, Error> {
+    /// Load the configuration, or the default one if there is none.
+    #[cfg(any(unix, windows))]
+    pub fn load(fs: &Filesystem, dirs: &Dirs) -> Result<Self, Error> {
         let config_path = dirs.config_path();
 
-        let mut config = if config_path.exists() {
-            let data = fs::read_to_string(&config_path)
+        let mut config = if fs.exists(&config_path) {
+            let data = fs
+                .read_to_string(&config_path)
                 .with_context(|| Message::Reading(config_path.clone()))?;
             toml::from_str(&data).with_context(|| Message::Parsing(config_path.clone()))?
         } else {
@@ -306,7 +320,45 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    use terrarium::{Filesystem, Memory};
+
     use super::{Config, IndexFormat};
+    use crate::Dirs;
+
+    #[test]
+    fn loads_what_is_saved() {
+        let memory = Memory::new();
+        let fs = Filesystem::from(memory.clone());
+        let dirs = Dirs::in_root(Path::new("/jpv"));
+        assert_eq!(Config::load(&fs, &dirs).unwrap(), Config::default());
+
+        memory.put(dirs.config_path(), b"ocr = false").unwrap();
+        let config = Config::load(&fs, &dirs).unwrap();
+        assert!(!config.ocr);
+        assert!(!config.is_enabled("jmdict"));
+        assert!(config.indexes.contains_key("jmdict"));
+
+        memory.put(dirs.config_path(), b"ocr = ").unwrap();
+        let error = Config::load(&fs, &dirs).unwrap_err();
+        assert!(error.to_string().starts_with("Parsing "), "{error}");
+    }
+
+    #[test]
+    fn unreadable_is_an_error() {
+        let memory = Memory::new();
+        let fs = Filesystem::from(memory.clone());
+        let dirs = Dirs::in_root(Path::new("/jpv"));
+        memory.put(dirs.config_path(), b"").unwrap();
+
+        let _ = memory.fail_reads(0, 1, ErrorKind::PermissionDenied);
+        let error = Config::load(&fs, &dirs).unwrap_err();
+        assert!(error.to_string().starts_with("Reading "), "{error}");
+        assert!(error.source().is_some());
+    }
 
     #[test]
     fn ignores_saved_installing() {

@@ -49,7 +49,9 @@ pub mod data;
 
 pub mod api;
 
+#[cfg(any(unix, windows))]
 pub use self::dirs::Dirs;
+#[cfg(any(unix, windows))]
 pub mod dirs;
 
 mod concat;

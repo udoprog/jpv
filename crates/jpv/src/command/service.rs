@@ -8,6 +8,7 @@ use clap::Parser;
 use lib::config::Config;
 use lib::data;
 use lib::Dirs;
+use terrarium::Filesystem;
 use tokio::net::TcpListener;
 use tokio::signal::ctrl_c;
 use tokio::sync::Notify;
@@ -61,6 +62,7 @@ pub(crate) struct ServiceArgs {
 pub(crate) async fn run(
     args: &Args,
     service_args: &ServiceArgs,
+    fs: Filesystem,
     dirs: Dirs,
     config: Config,
     system_events: system::SystemEvents,
@@ -129,7 +131,7 @@ pub(crate) async fn run(
     let local_port = web::PORT.unwrap_or(local_addr.port());
 
     let indexes =
-        data::open_from_args(&args.index[..], &dirs).context(Message::OpeningDatabaseFiles)?;
+        data::open_from_args(&fs, &args.index[..], &dirs).context(Message::OpeningDatabaseFiles)?;
     let db = lib::database::Database::open(indexes, &config).context(Message::OpeningDatabase)?;
 
     let (channel, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -159,6 +161,7 @@ pub(crate) async fn run(
     };
 
     let (background, state) = Background::new(
+        fs,
         dirs,
         channel,
         config,

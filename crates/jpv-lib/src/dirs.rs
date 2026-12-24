@@ -1,9 +1,9 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use because::Context;
 use directories::ProjectDirs;
+use terrarium_core::Filesystem;
 
 type Result<T, E = Error> = core::result::Result<T, E>;
 
@@ -76,10 +76,10 @@ impl Dirs {
     }
 
     /// Get the paths of all installed indexes.
-    pub fn indexes(&self) -> Result<Vec<PathBuf>> {
+    pub fn indexes(&self, fs: &Filesystem) -> Result<Vec<PathBuf>> {
         let mut indexes = Vec::new();
 
-        let d = match fs::read_dir(&self.data) {
+        let d = match fs.read_dir(&self.data) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Ok(indexes);
@@ -97,7 +97,7 @@ impl Dirs {
                 continue;
             }
 
-            if path.is_file() {
+            if fs.is_file(&path) {
                 indexes.push(path);
             }
         }
@@ -111,5 +111,36 @@ impl Dirs {
         P: AsRef<Path>,
     {
         self.cache.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use terrarium::{Filesystem, Memory};
+
+    use super::Dirs;
+
+    #[test]
+    fn lists_index_files() {
+        let memory = Memory::new();
+        let fs = Filesystem::from(memory.clone());
+        let dirs = Dirs::in_root(Path::new("/jpv"));
+        assert!(dirs.indexes(&fs).unwrap().is_empty());
+
+        memory.put(dirs.index_path("jmdict"), b"").unwrap();
+        memory.put(dirs.data.join("other.txt"), b"").unwrap();
+        fs.create_dir_all(dirs.index_path("directory")).unwrap();
+        fs.symlink("jmdict.index", dirs.index_path("link")).unwrap();
+        fs.symlink("missing", dirs.index_path("broken")).unwrap();
+
+        let mut indexes = dirs.indexes(&fs).unwrap();
+        indexes.sort();
+
+        assert_eq!(
+            indexes,
+            [dirs.index_path("jmdict"), dirs.index_path("link")]
+        );
     }
 }

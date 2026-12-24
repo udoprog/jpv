@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use clap::Parser;
+use terrarium::Filesystem;
 
 use super::{Message, Result};
 
@@ -67,11 +68,13 @@ struct Component {
 
 /// How install and uninstall are carried out.
 struct Env<'a> {
+    fs: &'a Filesystem,
     /// The data home everything is installed under.
     root: &'a Path,
     /// The running binary, for `Exec=` lines.
     exe: &'a str,
-    /// Whether external tools such as kpackagetool6 may be used.
+    /// Whether external tools such as kpackagetool6 may be used. They work on
+    /// the disk, so `fs` has to as well.
     tools: bool,
 }
 
@@ -223,15 +226,19 @@ fn kpackagetool(env: &Env<'_>, args: &[&OsStr]) -> Result<bool> {
 /// Write the package to a staging directory and install or upgrade it with
 /// kpackagetool6.
 fn kpackage_install(env: &Env<'_>, component: &Component) -> Result<bool> {
+    if !env.tools {
+        return Ok(false);
+    }
+
     let dir = env.root.join(PLASMOID_DIR);
 
     // An empty directory left behind keeps kpackagetool6 from installing, so
     // remove it. Fails, and is ignored, unless it is empty.
-    let _ = std::fs::remove_dir(&dir);
+    let _ = env.fs.remove_dir(&dir);
 
-    let mode = if dir.join("metadata.json").is_file() {
+    let mode = if env.fs.is_file(dir.join("metadata.json")) {
         "--upgrade"
-    } else if dir.exists() {
+    } else if env.fs.exists(&dir) {
         // kpackagetool6 neither installs over nor upgrades a directory which
         // is not a package, so leave it to writing the files directly.
         return Ok(false);
@@ -241,7 +248,7 @@ fn kpackage_install(env: &Env<'_>, component: &Component) -> Result<bool> {
 
     let staging = tempfile::tempdir().context(Message::CreatingStagingDirectory)?;
     let package = staging.path().join(PLASMOID_ID);
-    write_files(&package, component, env.exe, |path| {
+    write_files(env, &package, component, |path| {
         path.strip_prefix(PLASMOID_DIR).ok()
     })?;
 
@@ -254,7 +261,7 @@ fn kpackage_install(env: &Env<'_>, component: &Component) -> Result<bool> {
 fn kpackage_uninstall(env: &Env<'_>, component: &Component) -> Result<bool> {
     let dir = env.root.join(PLASMOID_DIR);
 
-    if !dir.join("metadata.json").is_file() || !only_contains(env.root, &dir, component)? {
+    if !env.fs.is_file(dir.join("metadata.json")) || !only_contains(env, &dir, component)? {
         return Ok(false);
     }
 
@@ -262,24 +269,27 @@ fn kpackage_uninstall(env: &Env<'_>, component: &Component) -> Result<bool> {
 }
 
 /// Test that everything under `dir` is a file or directory of `component`.
-fn only_contains(root: &Path, dir: &Path, component: &Component) -> Result<bool> {
-    let entries = std::fs::read_dir(dir).with_context(|| Message::Reading(dir.to_owned()))?;
+fn only_contains(env: &Env<'_>, dir: &Path, component: &Component) -> Result<bool> {
+    let entries = env
+        .fs
+        .read_dir(dir)
+        .with_context(|| Message::Reading(dir.to_owned()))?;
 
     for entry in entries {
         let path = entry
             .with_context(|| Message::Reading(dir.to_owned()))?
             .path();
 
-        let Ok(relative) = path.strip_prefix(root) else {
+        let Ok(relative) = path.strip_prefix(env.root) else {
             return Ok(false);
         };
 
-        if path.is_dir() && !path.is_symlink() {
+        if env.fs.is_dir(&path) && !env.fs.is_symlink(&path) {
             if !component.dirs.iter().any(|d| Path::new(d) == relative) {
                 return Ok(false);
             }
 
-            if !only_contains(root, &path, component)? {
+            if !only_contains(env, &path, component)? {
                 return Ok(false);
             }
         } else if !component
@@ -350,9 +360,9 @@ fn render(contents: &Contents, exe: &str) -> Vec<u8> {
 /// Write the files of `component` under `root`, at the path `map` gives
 /// each, skipping files it gives none for.
 fn write_files<'a>(
+    env: &Env<'_>,
     root: &Path,
     component: &'a Component,
-    exe: &str,
     map: impl Fn(&'a Path) -> Option<&'a Path>,
 ) -> Result<Vec<PathBuf>> {
     let mut written = Vec::new();
@@ -365,11 +375,13 @@ fn write_files<'a>(
         let path = root.join(relative);
 
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            env.fs
+                .create_dir_all(parent)
                 .with_context(|| Message::Creating(parent.to_owned()))?;
         }
 
-        std::fs::write(&path, render(&file.contents, exe))
+        env.fs
+            .write(&path, render(&file.contents, env.exe))
             .with_context(|| Message::Writing(path.clone()))?;
 
         written.push(path);
@@ -394,7 +406,7 @@ fn install_into(env: &Env<'_>) -> Result<Vec<(&'static str, Vec<PathBuf>)>> {
                 .map(|f| env.root.join(f.path))
                 .collect()
         } else {
-            write_files(env.root, component, env.exe, Some)?
+            write_files(env, env.root, component, Some)?
         };
 
         report.push((component.name, written));
@@ -412,7 +424,7 @@ fn uninstall_from(env: &Env<'_>) -> Result<Vec<PathBuf>> {
                 .files
                 .iter()
                 .map(|f| env.root.join(f.path))
-                .filter(|p| p.is_file())
+                .filter(|p| env.fs.is_file(p))
                 .collect::<Vec<_>>();
 
             if (hook.uninstall)(env, component)? {
@@ -424,7 +436,7 @@ fn uninstall_from(env: &Env<'_>) -> Result<Vec<PathBuf>> {
         for file in component.files {
             let path = env.root.join(file.path);
 
-            match std::fs::remove_file(&path) {
+            match env.fs.remove_file(&path) {
                 Ok(()) => removed.push(path),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e).context(Message::Removing(path)),
@@ -436,7 +448,7 @@ fn uninstall_from(env: &Env<'_>) -> Result<Vec<PathBuf>> {
 
             // Only removes empty directories, so anything the user put there
             // is left alone.
-            match std::fs::remove_dir(&path) {
+            match env.fs.remove_dir(&path) {
                 Ok(()) => {}
                 Err(e)
                     if matches!(
@@ -488,7 +500,7 @@ fn ensure_supported() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn install(_: &InstallArgs) -> Result<()> {
+pub(crate) fn install(_: &InstallArgs, fs: &Filesystem) -> Result<()> {
     ensure_supported()?;
 
     let root = env_data_home()?;
@@ -498,6 +510,7 @@ pub(crate) fn install(_: &InstallArgs) -> Result<()> {
     };
 
     let env = Env {
+        fs,
         root: &root,
         exe,
         tools: true,
@@ -524,11 +537,12 @@ pub(crate) fn install(_: &InstallArgs) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn uninstall(_: &UninstallArgs) -> Result<()> {
+pub(crate) fn uninstall(_: &UninstallArgs, fs: &Filesystem) -> Result<()> {
     ensure_supported()?;
 
     let root = env_data_home()?;
     let removed = uninstall_from(&Env {
+        fs,
         root: &root,
         exe: TEMPLATE_EXE,
         tools: true,
@@ -549,9 +563,15 @@ pub(crate) fn uninstall(_: &UninstallArgs) -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_types,
+    reason = "kpackagetool6 and the source tree are on the disk"
+)]
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    use terrarium::Memory;
 
     use super::*;
 
@@ -563,25 +583,26 @@ mod tests {
             .map(move |f| root.join(f.path))
     }
 
-    fn walk(root: &Path, out: &mut BTreeSet<PathBuf>) {
-        for entry in std::fs::read_dir(root).unwrap() {
+    fn walk(fs: &Filesystem, root: &Path, out: &mut BTreeSet<PathBuf>) {
+        for entry in fs.read_dir(root).unwrap() {
             let path = entry.unwrap().path();
             out.insert(path.clone());
 
-            if path.is_dir() {
-                walk(&path, out);
+            if fs.is_dir(&path) {
+                walk(fs, &path, out);
             }
         }
     }
 
-    fn tree(root: &Path) -> BTreeSet<PathBuf> {
+    fn tree(fs: &Filesystem, root: &Path) -> BTreeSet<PathBuf> {
         let mut out = BTreeSet::new();
-        walk(root, &mut out);
+        walk(fs, root, &mut out);
         out
     }
 
-    fn env(root: &Path, tools: bool) -> Env<'_> {
+    fn env<'a>(fs: &'a Filesystem, root: &'a Path, tools: bool) -> Env<'a> {
         Env {
+            fs,
             root,
             exe: "/opt/jpv",
             tools,
@@ -646,55 +667,71 @@ mod tests {
 
     #[test]
     fn uninstall_removes_exactly_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let fs = Filesystem::from(Memory::new());
+        let root = Path::new("/data");
 
         let keep = root.join("applications/other.desktop");
-        std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
-        std::fs::write(&keep, "x").unwrap();
-        let before = tree(root);
+        fs.create_dir_all(keep.parent().unwrap()).unwrap();
+        fs.write(&keep, "x").unwrap();
+        let before = tree(&fs, root);
 
-        install_into(&env(root, false)).unwrap();
+        install_into(&env(&fs, root, false)).unwrap();
         let installed = installed_files(root).collect::<BTreeSet<_>>();
-        assert!(installed.iter().all(|p| p.is_file()));
+        assert!(installed.iter().all(|p| fs.is_file(p)));
 
-        let removed = uninstall_from(&env(root, false)).unwrap();
+        let removed = uninstall_from(&env(&fs, root, false)).unwrap();
         assert_eq!(removed.into_iter().collect::<BTreeSet<_>>(), installed);
 
-        let after = tree(root);
+        let after = tree(&fs, root);
         assert!(after.is_superset(&before));
-        assert!(after.iter().all(|p| p.is_dir() || before.contains(p)));
-        assert!(!root.join("gnome-shell/extensions/jpv@tedro.se").exists());
-        assert!(!root.join(PLASMOID_DIR).exists());
+        assert!(after.iter().all(|p| fs.is_dir(p) || before.contains(p)));
+        assert!(!fs.exists(root.join("gnome-shell/extensions/jpv@tedro.se")));
+        assert!(!fs.exists(root.join(PLASMOID_DIR)));
 
         // Idempotent.
-        assert!(uninstall_from(&env(root, false)).unwrap().is_empty());
-        assert_eq!(tree(root), after);
+        assert!(uninstall_from(&env(&fs, root, false)).unwrap().is_empty());
+        assert_eq!(tree(&fs, root), after);
     }
 
     #[test]
     fn uninstall_keeps_user_files_in_extension_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let fs = Filesystem::from(Memory::new());
+        let root = Path::new("/data");
 
-        install_into(&env(root, false)).unwrap();
+        install_into(&env(&fs, root, false)).unwrap();
         let extra = root.join("gnome-shell/extensions/jpv@tedro.se/notes.txt");
-        std::fs::write(&extra, "mine").unwrap();
+        fs.write(&extra, "mine").unwrap();
 
-        uninstall_from(&env(root, false)).unwrap();
-        assert!(extra.is_file());
+        uninstall_from(&env(&fs, root, false)).unwrap();
+        assert!(fs.is_file(&extra));
+    }
+
+    #[test]
+    fn failed_uninstall_can_be_repeated() {
+        let memory = Memory::new();
+        let fs = Filesystem::from(memory.clone());
+        let root = Path::new("/data");
+        install_into(&env(&fs, root, false)).unwrap();
+
+        let _ = memory.fail(2, 1);
+        let error = uninstall_from(&env(&fs, root, false)).unwrap_err();
+        assert!(error.to_string().starts_with("Removing "), "{error}");
+
+        uninstall_from(&env(&fs, root, false)).unwrap();
+        assert!(installed_files(root).all(|p| !fs.exists(p)));
     }
 
     #[test]
     fn plasmoid_package_matches_files() {
+        let fs = Filesystem::from(terrarium::Real);
         let package =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kde/se.tedro.JapaneseDictionary");
         let mut on_disk = BTreeSet::new();
-        walk(&package, &mut on_disk);
+        walk(&fs, &package, &mut on_disk);
 
         let on_disk = on_disk
             .into_iter()
-            .filter(|p| p.is_file())
+            .filter(|p| fs.is_file(p))
             .map(|p| Path::new(PLASMOID_DIR).join(p.strip_prefix(&package).unwrap()))
             .collect::<BTreeSet<_>>();
 
@@ -711,19 +748,20 @@ mod tests {
     /// ever writes into the temporary data home.
     #[test]
     fn kpackagetool_install_and_uninstall() {
+        let fs = Filesystem::from(terrarium::Real);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let env = env(root, true);
+        let env = env(&fs, root, true);
 
         if !kpackagetool(&env, &[OsStr::new("--list")]).unwrap_or(false) {
             return;
         }
 
-        let before = tree(root);
+        let before = tree(&fs, root);
 
         install_into(&env).unwrap();
         let installed = installed_files(root).collect::<BTreeSet<_>>();
-        assert!(installed.iter().all(|p| p.is_file()));
+        assert!(installed.iter().all(|p| fs.is_file(p)));
 
         // Upgrading over an existing install.
         install_into(&env).unwrap();
@@ -731,18 +769,18 @@ mod tests {
         // A user file in the package directory keeps kpackagetool6 from
         // removing it.
         let extra = root.join(PLASMOID_DIR).join("notes.txt");
-        std::fs::write(&extra, "mine").unwrap();
+        fs.write(&extra, "mine").unwrap();
         uninstall_from(&env).unwrap();
-        assert!(extra.is_file());
-        std::fs::remove_file(&extra).unwrap();
+        assert!(fs.is_file(&extra));
+        fs.remove_file(&extra).unwrap();
 
         install_into(&env).unwrap();
         let removed = uninstall_from(&env).unwrap();
         assert_eq!(removed.into_iter().collect::<BTreeSet<_>>(), installed);
-        assert!(!root.join(PLASMOID_DIR).exists());
+        assert!(!fs.exists(root.join(PLASMOID_DIR)));
 
-        let after = tree(root);
-        assert!(after.iter().all(|p| p.is_dir() || before.contains(p)));
+        let after = tree(&fs, root);
+        assert!(after.iter().all(|p| fs.is_dir(p) || before.contains(p)));
         assert!(uninstall_from(&env).unwrap().is_empty());
     }
 }

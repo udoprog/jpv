@@ -309,6 +309,7 @@ use clap::Parser;
 use clap::Subcommand;
 use lib::config::Config;
 use lib::Dirs;
+use terrarium::Filesystem;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
@@ -386,34 +387,36 @@ async fn run(args: Args) -> command::Result<()> {
     let layer = filter.with_subscriber(layer);
     layer.try_init().context(Message::SettingUpLogging)?;
 
+    #[allow(clippy::disallowed_types, reason = "everything else is given this one")]
+    let fs = Filesystem::from(terrarium::Real);
     let dirs = Dirs::open().context(Message::LocatingDirectories)?;
 
-    let config = Config::load(&dirs).context(Message::LoadingConfiguration)?;
+    let config = Config::load(&fs, &dirs).context(Message::LoadingConfiguration)?;
 
     match &args.command {
         None => {
             let service_args = Default::default();
-            self::command::service::run(&args, &service_args, dirs, config, system_events, log)
+            self::command::service::run(&args, &service_args, fs, dirs, config, system_events, log)
                 .await?;
         }
         Some(Command::Service(service_args)) => {
-            self::command::service::run(&args, service_args, dirs, config, system_events, log)
+            self::command::service::run(&args, service_args, fs, dirs, config, system_events, log)
                 .await?;
         }
         Some(Command::Cli(cli_args)) => {
-            self::command::cli::run(&args, cli_args, &dirs, config).await?;
+            self::command::cli::run(&args, cli_args, &fs, &dirs, config).await?;
         }
         Some(Command::SendClipboard(send_clipboard_args)) => {
             self::command::send_clipboard::run(send_clipboard_args).await?;
         }
         Some(Command::Build(build_args)) => {
-            self::command::build::run(&args, build_args, &dirs, config).await?;
+            self::command::build::run(&args, build_args, &fs, &dirs, config).await?;
         }
         Some(Command::Install(install_args)) => {
-            self::command::install::install(install_args)?;
+            self::command::install::install(install_args, &fs)?;
         }
         Some(Command::Uninstall(uninstall_args)) => {
-            self::command::install::uninstall(uninstall_args)?;
+            self::command::install::uninstall(uninstall_args, &fs)?;
         }
         Some(Command::Update(update_args)) => {
             self::command::update::run(update_args).await?;

@@ -15,6 +15,11 @@ impl Data {
     }
 }
 
+/// Open the given path as data.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reads the same files as when they are memory mapped"
+)]
 pub fn open<P>(path: P) -> io::Result<Data>
 where
     P: AsRef<Path>,

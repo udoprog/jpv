@@ -366,7 +366,7 @@ impl Server {
                 let request: api::ListDirectory =
                     musli::storage::decode(reader).context(super::Message::Decoding)?;
 
-                let response = super::files::list_directory(request).await?;
+                let response = super::files::list_directory(self.bg.fs().clone(), request).await?;
                 self.write_body(&response)?;
             }
             kind => return Err(super::Message::UnsupportedRequest(kind.to_owned()).into()),
