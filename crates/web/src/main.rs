@@ -121,7 +121,7 @@ fn Root() -> Html {
             l10n::SetLang(Callback::from(move |lang: Lang| {
                 let new = phrases.with_lang(lang);
                 browser::set_document_lang(lang);
-                new.store();
+                browser::store(new.lang());
                 phrases.set(new);
             }))
         }

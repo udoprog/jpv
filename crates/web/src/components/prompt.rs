@@ -13,8 +13,8 @@ use lib::api;
 use lib::kanjidic2;
 use lib::Priority;
 use musli::{Decode, Encode};
-use phrasebook::yew023::PhrasesContext;
-use phrasebook::{args, Phrases};
+use phrasebook::yew023::{html_msg, PhrasesContext};
+use phrasebook::{args, Args, Phrases};
 use serde::Deserialize;
 use serde::Serialize;
 use wasm_bindgen::closure::Closure;
@@ -776,7 +776,7 @@ impl Component for Prompt {
                 <span>
                     <a href="https://github.com/udoprog/jpv">{l10n.text("title")}</a>
                     <span class={class::SUB_TITLE}>
-                        {l10n::rich(l10n, "by-author", [("author", author())])}
+                        {html_msg(l10n, "by-author", &Args::new(), [("author", author())])}
                     </span>
                 </span>
             };
@@ -1054,9 +1054,10 @@ fn author() -> Html {
 fn copyright(l10n: &Phrases) -> Html {
     let link = |href: &'static str, text: Html| html!(<a {href}>{text}</a>);
 
-    let made = l10n::rich(
+    let made = html_msg(
         l10n,
         "credits-made",
+        &Args::new(),
         [
             ("author", author()),
             (
@@ -1076,9 +1077,10 @@ fn copyright(l10n: &Phrases) -> Html {
         ],
     );
 
-    let data = l10n::rich(
+    let data = html_msg(
         l10n,
         "credits-data",
+        &Args::new(),
         [
             (
                 "jmdict",

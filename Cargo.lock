@@ -1776,6 +1776,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1930,15 +1965,21 @@ dependencies = [
 
 [[package]]
 name = "koine"
-version = "0.3.4"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aabac69e63941b1078213f010d71863aa6811a14f5284206e6a6d7cc452062cc"
+checksum = "6903002a15e0a8a16494dc3dbc2d84ec7b4d859a081893477e267c02d4301931"
 dependencies = [
- "musli-core",
- "phf",
+ "jiff",
+ "koine-data",
  "serde",
- "sqll",
+ "sqll-core",
 ]
+
+[[package]]
+name = "koine-data"
+version = "1.0.0+20261224"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bcc15fe0c1ab30ea78845cef138a7c36c8d4f49aa4bf2a124d9dde122b1e093"
 
 [[package]]
 name = "lazy_static"
@@ -2452,51 +2493,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "phf"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "010378780309880b08997fae13be7834dba947d36393bd372f2b1556deb2a2f6"
-dependencies = [
- "phf_shared",
- "serde",
-]
-
-[[package]]
-name = "phf_shared"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
-dependencies = [
- "siphasher",
-]
-
-[[package]]
 name = "phrasebook"
-version = "0.3.2"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b4bc431cf0b4ba2b7c1e607164f51b6a85f373054a0977fd08b078acf38c456"
+checksum = "a17a48652d5aaa21832083f9199097fa16e1cb32447dad5db6d659581920157b"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
- "intl-memoizer",
- "js-sys",
  "koine",
- "phrasebook-catalog",
+ "phrasebook-core",
  "sockel-core",
- "tracing",
  "unic-langid",
- "wasm-bindgen",
  "web-sys",
  "yew",
 ]
 
 [[package]]
-name = "phrasebook-catalog"
-version = "0.1.2"
+name = "phrasebook-core"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b7eb5541d71fcd2397ec4c9d316a726cb98396296a63ab8ffd7590a4fc6918e"
+checksum = "cacf764666783fbdc414b7c0975109521a96e20aabca501dfdc13ad68e714f20"
 dependencies = [
- "koine",
+ "fluent-bundle",
+ "fluent-syntax",
+ "intl-memoizer",
+ "js-sys",
+ "tracing",
+ "unic-langid",
+ "wasm-bindgen",
  "yew",
 ]
 
@@ -2554,6 +2578,21 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
 ]
 
 [[package]]
@@ -3377,12 +3416,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
-name = "siphasher"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3428,25 +3461,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "sqll"
-version = "0.15.3+sqlite3.54.1"
+name = "sqll-core"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e537ce8291950dabc72ca33a13938af9bc044b73b7fdae84d34af4192735b2"
-dependencies = [
- "sqll-sys",
-]
-
-[[package]]
-name = "sqll-sys"
-version = "0.15.3+sqlite3.54.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7aa18bea61b5d2594dee20c1c7811dc6585d3d3407a102df0edabd4a387167b"
-dependencies = [
- "cc",
- "pkg-config",
- "semver",
- "vcpkg",
-]
+checksum = "e4bf973420706686550b09249b177cee45c3cdf627aabb0911d0f58eaec5267d"
 
 [[package]]
 name = "stable_deref_trait"
@@ -4119,12 +4137,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "vcpkg"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version-compare"

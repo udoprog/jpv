@@ -5,11 +5,11 @@
 //! through the [`Phrases`] handle the root provides. Dictionary content
 //! (glosses) is shown as JMdict provides it.
 
-use phrasebook::{koine03, Args, Catalog, Lang, Phrasebook, Phrases, Source};
+use phrasebook::{koine, lang, Catalog, Lang, Phrasebook, Phrases, Source};
 use yew::prelude::*;
 
 /// Japanese.
-pub(crate) const JA: Lang = Lang::new("ja");
+pub(crate) const JA: Lang = lang!("ja");
 
 /// jpv's own messages.
 pub(crate) static L10N: Catalog = Catalog::new(
@@ -101,7 +101,7 @@ pub(crate) struct GlossLang {
 /// A language as the picker shows it: its name in itself, and koine's
 /// English name of it when that differs.
 pub(crate) fn language_label(phrases: &Phrases, lang: Lang, native: &str) -> String {
-    match koine03::name(lang) {
+    match koine::name(lang) {
         Some(english) if english != native => phrases.msg(
             "language-option",
             &phrasebook::args!(native = native, english = english),
@@ -110,73 +110,17 @@ pub(crate) fn language_label(phrases: &Phrases, lang: Lang, native: &str) -> Str
     }
 }
 
-/// A message whose arguments are elements, such as links, placed where the
-/// translation puts them. Like [`phrasebook::yew023::html_around`] for any
-/// number of arguments; an element the translation leaves out is placed
-/// after its text, so nothing is lost.
-pub(crate) fn rich<const N: usize>(phrases: &Phrases, id: &str, parts: [(&str, Html); N]) -> Html {
-    // Private use characters, which no message contains, one per part.
-    const BASE: u32 = 0xE000;
-    const ISOLATES: [char; 2] = ['\u{2068}', '\u{2069}'];
-
-    let marks = (0..N as u32)
-        .map(|n| {
-            BASE.checked_add(n)
-                .and_then(char::from_u32)
-                .unwrap_or_default()
-                .to_string()
-        })
-        .collect::<Vec<_>>();
-
-    let mut args = Args::new();
-
-    for ((name, _), mark) in parts.iter().zip(&marks) {
-        args.set(name, mark.as_str());
-    }
-
-    let text = phrases.msg(id, &args);
-    let mut parts = parts.map(|(_, html)| Some(html));
-    let mut nodes = Vec::new();
-    let mut buf = String::new();
-
-    for c in text.chars() {
-        if ISOLATES.contains(&c) {
-            continue;
-        }
-
-        let index = (c as u32).wrapping_sub(BASE) as usize;
-
-        if let Some(part) = parts.get_mut(index) {
-            if !buf.is_empty() {
-                nodes.push(Html::from(std::mem::take(&mut buf)));
-            }
-
-            nodes.extend(part.take());
-            continue;
-        }
-
-        buf.push(c);
-    }
-
-    if !buf.is_empty() {
-        nodes.push(Html::from(buf));
-    }
-
-    nodes.extend(parts.into_iter().flatten());
-    nodes.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
-    use phrasebook::{check, koine03};
+    use phrasebook::check;
 
     use super::*;
 
     /// The ids the code spells out as the first argument of `text`, `msg`
-    /// and `msg_around` calls on a handle, and the second of [`rich`].
+    /// and `msg_parts` calls on a handle, and the second of `html_msg`.
     fn asked_ids() -> Vec<String> {
         fn walk(dir: &Path, out: &mut Vec<String>) {
             for entry in fs::read_dir(dir).unwrap() {
@@ -197,8 +141,8 @@ mod tests {
                 for (needle, skip_first) in [
                     (concat!(".", "text("), false),
                     (concat!(".", "msg("), false),
-                    (concat!(".", "msg_around("), false),
-                    (concat!("l10n::", "rich("), true),
+                    (concat!(".", "msg_parts("), false),
+                    (concat!("html_", "msg("), true),
                 ] {
                     for (at, _) in source.match_indices(needle) {
                         let mut rest = &source[at + needle.len()..];
@@ -253,8 +197,8 @@ mod tests {
     #[test]
     fn languages_known_to_koine() {
         for &(lang, _) in LANGUAGES {
-            assert!(koine03::is_known(lang), "{lang} is not known to koine");
-            assert!(koine03::name(lang).is_some());
+            assert!(koine::is_known(lang), "{lang} is not known to koine");
+            assert!(koine::name(lang).is_some());
         }
     }
 
@@ -262,7 +206,7 @@ mod tests {
     fn gloss_defaults_from_ui_language() {
         assert_eq!(gloss_for(Lang::EN_US), "eng");
         assert_eq!(gloss_for(JA), "eng");
-        assert_eq!(gloss_for(Lang::new("de-AT")), "ger");
-        assert_eq!(gloss_for(Lang::new("sv")), "swe");
+        assert_eq!(gloss_for(lang!("de-AT")), "ger");
+        assert_eq!(gloss_for(lang!("sv")), "swe");
     }
 }
