@@ -1026,7 +1026,7 @@ fn damaged_installed_indexes_are_skipped() -> Result<()> {
     fs::write(dirs.index_path("renamed"), &renamed)?;
     fs::write(dirs.index_path("jmdict"), good)?;
 
-    let real = Filesystem::from(terrarium::Real);
+    let real = Filesystem::from(terrarium::Real::new());
     let config = Config::default();
     let db = Database::open(open_from_args(&real, &[], &dirs)?, &config)?;
     assert_eq!(db.installed()?, HashSet::from(["jmdict".to_owned()]));

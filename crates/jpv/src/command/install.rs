@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn plasmoid_package_matches_files() {
-        let fs = Filesystem::from(terrarium::Real);
+        let fs = Filesystem::from(terrarium::Real::new());
         let package =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kde/se.tedro.JapaneseDictionary");
         let mut on_disk = BTreeSet::new();
@@ -748,7 +748,7 @@ mod tests {
     /// ever writes into the temporary data home.
     #[test]
     fn kpackagetool_install_and_uninstall() {
-        let fs = Filesystem::from(terrarium::Real);
+        let fs = Filesystem::from(terrarium::Real::new());
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let env = env(&fs, root, true);

@@ -5,7 +5,8 @@ use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use rust_embed::RustEmbed;
+
+use self::embed::Asset;
 
 pub(crate) static BIND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44714);
 pub(crate) static PORT: Option<u16> = None;
@@ -28,9 +29,15 @@ async fn static_handler(uri: Uri) -> impl IntoResponse {
     StaticFile(Cow::Owned(uri.path().trim_start_matches('/').to_string()))
 }
 
-#[derive(RustEmbed)]
-#[folder = "../web/dist"]
-struct Asset;
+#[allow(
+    clippy::disallowed_methods,
+    reason = "without optimizations the derived code reads the files from the disk"
+)]
+mod embed {
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "../web/dist"]
+    pub(super) struct Asset;
+}
 
 pub struct StaticFile(Cow<'static, str>);
 

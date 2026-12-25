@@ -388,7 +388,7 @@ async fn run(args: Args) -> command::Result<()> {
     layer.try_init().context(Message::SettingUpLogging)?;
 
     #[allow(clippy::disallowed_types, reason = "everything else is given this one")]
-    let fs = Filesystem::from(terrarium::Real);
+    let fs = Filesystem::from(terrarium::Real::new());
     let dirs = Dirs::open().context(Message::LocatingDirectories)?;
 
     let config = Config::load(&fs, &dirs).context(Message::LoadingConfiguration)?;

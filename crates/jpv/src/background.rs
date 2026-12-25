@@ -1185,7 +1185,7 @@ pub(crate) mod tests {
 
     /// Building and opening an index needs the disk, since it is memory mapped.
     fn real() -> Filesystem {
-        Filesystem::from(terrarium::Real)
+        Filesystem::from(terrarium::Real::new())
     }
 
     fn kradfile_gz() -> Vec<u8> {
