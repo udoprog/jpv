@@ -1,10 +1,10 @@
-//! Lists the service's directories for a [`sockel::FileBrowser`].
+//! Lists the service's directories for a [`sockel_yew023::FileBrowser`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use lib::api;
-use sockel::{EntryKind, ListRequest, Listing, ListingEntry, Place, PlaceKind};
+use sockel_yew023::{EntryKind, ListRequest, Listing, ListingEntry, Place, PlaceKind};
 use yew::prelude::*;
 
 use crate::ws;

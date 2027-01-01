@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use lib::config::{ConfigIndex, IndexFormat};
 use phrasebook::yew023::PhrasesContext;
 use phrasebook::Phrases;
-use sockel::ListRequest;
+use sockel_yew023::ListRequest;
 use url::Url;
 use yew::prelude::*;
 
@@ -273,7 +273,7 @@ impl Component for EditIndex {
 
         let format_options = IndexFormat::all()
             .into_iter()
-            .map(|format| sockel::SelectOption::new(format, format.description()))
+            .map(|format| sockel_yew023::SelectOption::new(format, format.description()))
             .collect::<Vec<_>>();
 
         let on_format = ctx.link().callback(Msg::ChangeFormat);
@@ -297,34 +297,34 @@ impl Component for EditIndex {
                 IdError::Taken => html!({ phrases.text("index-id-taken") }),
             });
             let hint = html!({ phrases.text("index-id-hint") });
-            let describedby = sockel::field_describedby(&field("id"), true, error.is_some());
+            let describedby = sockel_yew023::field_describedby(&field("id"), true, error.is_some());
 
             html! {
-                <sockel::Field id={field("id")} label={html!({ phrases.text("index-id") })} {hint} {error}>
-                    <sockel::TextInput id={field("id")} value={self.form.id.clone()} on_input={on_id}
+                <sockel_yew023::Field id={field("id")} label={html!({ phrases.text("index-id") })} {hint} {error}>
+                    <sockel_yew023::TextInput id={field("id")} value={self.form.id.clone()} on_input={on_id}
                         disabled={pending} invalid={self.errors.id.is_some()} {describedby} />
-                </sockel::Field>
+                </sockel_yew023::Field>
             }
         });
 
         let delete = ctx.props().ondelete.as_ref().map(|ondelete| {
             html! {
-                <sockel::Button variant={sockel::ButtonVariant::Danger} disabled={pending} onclick={ondelete.reform(|_| ())}>{phrases.text("index-delete")}</sockel::Button>
+                <sockel_yew023::Button variant={sockel_yew023::ButtonVariant::Danger} disabled={pending} onclick={ondelete.reform(|_| ())}>{phrases.text("index-delete")}</sockel_yew023::Button>
             }
         });
 
         let update = ctx.props().onupdate.as_ref().map(|onupdate| {
             let (variant, label) = if ctx.props().isupdate {
                 (
-                    sockel::ButtonVariant::Secondary,
+                    sockel_yew023::ButtonVariant::Secondary,
                     phrases.text("index-no-update"),
                 )
             } else {
-                (sockel::ButtonVariant::Primary, phrases.text("index-update"))
+                (sockel_yew023::ButtonVariant::Primary, phrases.text("index-update"))
             };
 
             html! {
-                <sockel::Button {variant} disabled={pending} onclick={onupdate.reform(|_| ())}>{label}</sockel::Button>
+                <sockel_yew023::Button {variant} disabled={pending} onclick={onupdate.reform(|_| ())}>{label}</sockel_yew023::Button>
             }
         });
 
@@ -333,8 +333,11 @@ impl Component for EditIndex {
             UrlError::Invalid(error) => html!({ error }),
         });
         let source_options = vec![
-            sockel::ChoiceOption::new(Source::Url.value(), phrases.text("index-source-url")),
-            sockel::ChoiceOption::new(Source::File.value(), phrases.text("index-source-file")),
+            sockel_yew023::ChoiceOption::new(Source::Url.value(), phrases.text("index-source-url")),
+            sockel_yew023::ChoiceOption::new(
+                Source::File.value(),
+                phrases.text("index-source-file"),
+            ),
         ];
 
         let on_source = ctx.link().callback(|value: AttrValue| {
@@ -348,13 +351,13 @@ impl Component for EditIndex {
         let source = match self.form.source {
             Source::Url => {
                 let describedby =
-                    sockel::field_describedby(&field("url"), false, url_error.is_some());
+                    sockel_yew023::field_describedby(&field("url"), false, url_error.is_some());
 
                 html! {
-                    <sockel::Field id={field("url")} label={html!({ phrases.text("index-url") })} error={url_error.clone()}>
-                        <sockel::TextInput id={field("url")} value={self.form.url.clone()} on_input={on_url}
+                    <sockel_yew023::Field id={field("url")} label={html!({ phrases.text("index-url") })} error={url_error.clone()}>
+                        <sockel_yew023::TextInput id={field("url")} value={self.form.url.clone()} on_input={on_url}
                             disabled={pending} invalid={url_error.is_some()} {describedby} />
-                    </sockel::Field>
+                    </sockel_yew023::Field>
                 }
             }
             Source::File => {
@@ -363,20 +366,21 @@ impl Component for EditIndex {
                     .path
                     .then(|| html!({ phrases.text("index-path-empty") }));
                 let hint = html!({ phrases.text("index-path-hint") });
-                let describedby = sockel::field_describedby(&field("path"), true, error.is_some());
+                let describedby =
+                    sockel_yew023::field_describedby(&field("path"), true, error.is_some());
                 let on_path = ctx.link().callback(Msg::ChangePath);
                 let onbrowse = ctx.link().callback(|_| Msg::Browse(true));
 
                 html! {
-                    <sockel::Field id={field("path")} label={html!({ phrases.text("index-path") })} {hint} error={error.clone()}>
-                        <sockel::Cluster gap={sockel::Gap::Tight} nowrap={true}>
-                            <sockel::TextInput id={field("path")} value={self.form.path.clone()} on_input={on_path}
+                    <sockel_yew023::Field id={field("path")} label={html!({ phrases.text("index-path") })} {hint} error={error.clone()}>
+                        <sockel_yew023::Cluster gap={sockel_yew023::Gap::Tight} nowrap={true}>
+                            <sockel_yew023::TextInput id={field("path")} value={self.form.path.clone()} on_input={on_path}
                                 disabled={pending} invalid={error.is_some()} {describedby} spellcheck={false}
-                                class={sockel::class::IN_ROW} />
-                            <sockel::Button disabled={pending} onclick={onbrowse} haspopup="dialog"
-                                expanded={Some(self.browsing)}>{phrases.text("index-path-browse")}</sockel::Button>
-                        </sockel::Cluster>
-                    </sockel::Field>
+                                class={sockel_yew023::class::IN_ROW} />
+                            <sockel_yew023::Button disabled={pending} onclick={onbrowse} haspopup="dialog"
+                                expanded={Some(self.browsing)}>{phrases.text("index-path-browse")}</sockel_yew023::Button>
+                        </sockel_yew023::Cluster>
+                    </sockel_yew023::Field>
                 }
             }
         };
@@ -386,7 +390,7 @@ impl Component for EditIndex {
             let on_dismiss = ctx.link().callback(|()| Msg::Browse(false));
 
             html! {
-                <sockel::FileBrowser open={self.browsing} title={phrases.text("index-path-choose")}
+                <sockel_yew023::FileBrowser open={self.browsing} title={phrases.text("index-path-choose")}
                     path={self.form.path.clone()} extensions={vec![AttrValue::from(".gz")]}
                     list={ctx.props().list.clone()} {on_choose} {on_dismiss} testid="file-browser" />
             }
@@ -394,41 +398,41 @@ impl Component for EditIndex {
 
         let help_error = self.errors.help.clone().map(|error| html!({ error }));
         let help_describedby =
-            sockel::field_describedby(&field("help"), false, help_error.is_some());
+            sockel_yew023::field_describedby(&field("help"), false, help_error.is_some());
 
         html! {
-            <sockel::Card inset={sockel::Inset::Compact}>
-                <sockel::Stack>
-                    <sockel::Field id={field("format")} label={html!({ phrases.text("index-format") })}>
-                        <sockel::Select<IndexFormat> id={field("format")} options={format_options}
+            <sockel_yew023::Card inset={sockel_yew023::Inset::Compact}>
+                <sockel_yew023::Stack>
+                    <sockel_yew023::Field id={field("format")} label={html!({ phrases.text("index-format") })}>
+                        <sockel_yew023::Select<IndexFormat> id={field("format")} options={format_options}
                             value={Some(self.form.format)} on_change={on_format} disabled={pending} />
-                    </sockel::Field>
+                    </sockel_yew023::Field>
                     {id}
-                    <sockel::Field id={field("source")} label={html!({ phrases.text("index-source") })} group={true}>
-                        <sockel::Choice options={source_options} value={Some(AttrValue::from(self.form.source.value()))}
+                    <sockel_yew023::Field id={field("source")} label={html!({ phrases.text("index-source") })} group={true}>
+                        <sockel_yew023::Choice options={source_options} value={Some(AttrValue::from(self.form.source.value()))}
                             on_change={on_source} label={phrases.text("index-source")} labelled_by={field("source-label")}
                             disabled={pending} />
-                    </sockel::Field>
+                    </sockel_yew023::Field>
                     {source}
-                    <sockel::Field id={field("description")} label={html!({ phrases.text("index-description") })}>
-                        <sockel::TextInput id={field("description")} value={self.form.description.clone()} on_input={on_description}
+                    <sockel_yew023::Field id={field("description")} label={html!({ phrases.text("index-description") })}>
+                        <sockel_yew023::TextInput id={field("description")} value={self.form.description.clone()} on_input={on_description}
                             disabled={pending} />
-                    </sockel::Field>
-                    <sockel::Field id={field("help")} label={html!({ phrases.text("index-help") })} error={help_error.clone()}>
-                        <sockel::TextInput id={field("help")} value={self.form.help.clone()} on_input={on_help}
+                    </sockel_yew023::Field>
+                    <sockel_yew023::Field id={field("help")} label={html!({ phrases.text("index-help") })} error={help_error.clone()}>
+                        <sockel_yew023::TextInput id={field("help")} value={self.form.help.clone()} on_input={on_help}
                             disabled={pending} invalid={help_error.is_some()} describedby={help_describedby} />
-                    </sockel::Field>
-                    <sockel::Cluster justify={sockel::Justify::Between}>
-                        <sockel::Button disabled={pending} onclick={oncancel}>{phrases.text("cancel")}</sockel::Button>
-                        <sockel::Cluster>
+                    </sockel_yew023::Field>
+                    <sockel_yew023::Cluster justify={sockel_yew023::Justify::Between}>
+                        <sockel_yew023::Button disabled={pending} onclick={oncancel}>{phrases.text("cancel")}</sockel_yew023::Button>
+                        <sockel_yew023::Cluster>
                             {delete}
                             {update}
-                            <sockel::Button variant={sockel::ButtonVariant::Primary} disabled={pending} onclick={onsave}>{phrases.text("save")}</sockel::Button>
-                        </sockel::Cluster>
-                    </sockel::Cluster>
-                </sockel::Stack>
+                            <sockel_yew023::Button variant={sockel_yew023::ButtonVariant::Primary} disabled={pending} onclick={onsave}>{phrases.text("save")}</sockel_yew023::Button>
+                        </sockel_yew023::Cluster>
+                    </sockel_yew023::Cluster>
+                </sockel_yew023::Stack>
                 {browser}
-            </sockel::Card>
+            </sockel_yew023::Card>
         }
     }
 }

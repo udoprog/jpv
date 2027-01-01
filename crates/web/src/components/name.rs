@@ -75,10 +75,10 @@ impl Component for Name {
         let bullets = tags(bullets!(ctx, entry.name_types));
 
         html! {
-            <sockel::Cluster tag="span" gap={sockel::Gap::None} inline={true}>
+            <sockel_yew023::Cluster tag="span" gap={sockel_yew023::Gap::None} inline={true}>
                 {entries}
                 {for bullets}
-            </sockel::Cluster>
+            </sockel_yew023::Cluster>
         }
     }
 }

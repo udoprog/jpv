@@ -130,10 +130,10 @@ impl Component for KanjiDetails {
             let pending = self.pending.then(|| html!(<span class={class::HINT}>{phrases.text("loading")}</span>));
 
             html! {
-                <sockel::Cluster>
-                    <sockel::Button icon={icons::named(icons::BACK)} onclick={ctx.props().onback.reform(|_| ())}>{phrases.text("back")}</sockel::Button>
+                <sockel_yew023::Cluster>
+                    <sockel_yew023::Button icon={icons::named(icons::BACK)} onclick={ctx.props().onback.reform(|_| ())}>{phrases.text("back")}</sockel_yew023::Button>
                     {for pending}
-                </sockel::Cluster>
+                </sockel_yew023::Cluster>
             }
         });
 
@@ -179,28 +179,28 @@ impl Component for KanjiDetails {
             });
 
             html! {
-                <sockel::Stack gap={sockel::Gap::Tight}>
+                <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                     <c::Character embed={false} character={kanji.kanji.clone()} />
                     {for strokes}
                     {for radicals}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
             }
         });
 
         let error = self.error.as_ref().map(|error| {
             html! {
-                <sockel::Notice tone={sockel::Tone::Danger}>
+                <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger}>
                     {phrases.msg("kanji-failed", &args!(kanji = &*ctx.props().kanji, error = error.describe(phrases)))}
-                </sockel::Notice>
+                </sockel_yew023::Notice>
             }
         });
 
         html! {
-            <sockel::Stack gap={sockel::Gap::Loose}>
+            <sockel_yew023::Stack gap={sockel_yew023::Gap::Loose}>
                 {for heading}
                 {for error}
                 {for kanji}
-            </sockel::Stack>
+            </sockel_yew023::Stack>
         }
     }
 }

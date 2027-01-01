@@ -102,7 +102,7 @@ fn NotFound() -> Html {
     let phrases = use_phrases();
 
     html! {
-        <div class={classes!(sockel::class::WORKSPACE_PAGE, class::INSET)}>{phrases.text("not-found")}</div>
+        <div class={classes!(sockel_yew023::class::WORKSPACE_PAGE, class::INSET)}>{phrases.text("not-found")}</div>
     }
 }
 
@@ -152,14 +152,14 @@ fn Root() -> Html {
         <ContextProvider<Phrases> context={(*phrases).clone()}>
             <ContextProvider<l10n::SetLang> context={(*set_lang).clone()}>
                 <ContextProvider<l10n::GlossLang> context={gloss}>
-                    <ContextProvider<sockel::IconSet> context={(*icons).clone()}>
-                        <phrasebook::sockel026::Provide>
-                            <sockel::OverlayHost>
-                                <sockel::DataTips />
+                    <ContextProvider<sockel_yew023::IconSet> context={(*icons).clone()}>
+                        <phrasebook::sockel::Provide>
+                            <sockel_yew023::OverlayHost>
+                                <sockel_yew023::DataTips />
                                 <App />
-                            </sockel::OverlayHost>
-                        </phrasebook::sockel026::Provide>
-                    </ContextProvider<sockel::IconSet>>
+                            </sockel_yew023::OverlayHost>
+                        </phrasebook::sockel::Provide>
+                    </ContextProvider<sockel_yew023::IconSet>>
                 </ContextProvider<l10n::GlossLang>>
             </ContextProvider<l10n::SetLang>>
         </ContextProvider<Phrases>>

@@ -190,7 +190,7 @@ pub(crate) struct Config {
     connection: ws::State,
     request: ws::Request,
     get_config: ws::Request,
-    lister: Callback<sockel::ListRequest>,
+    lister: Callback<sockel_yew023::ListRequest>,
     l10n: PhrasesContext,
     _listener: ws::Listener,
     _state_changes: ws::StateListener,
@@ -413,13 +413,13 @@ impl Component for Config {
                     };
 
                     let help = html! {
-                        <sockel::MenuItem icon={icons::named(icons::HELP)} href={index.help.clone().map(AttrValue::from)}
+                        <sockel_yew023::MenuItem icon={icons::named(icons::HELP)} href={index.help.clone().map(AttrValue::from)}
                             new_tab={true} disabled={index.help.is_none()} detail={help_title}>
                             {phrases.text("config-help")}
-                        </sockel::MenuItem>
+                        </sockel_yew023::MenuItem>
                     };
 
-                    let actions = vec![sockel::RowAction::new(
+                    let actions = vec![sockel_yew023::RowAction::new(
                         icons::named(icons::EDIT),
                         phrases.msg("config-edit-tip", &args!(index = id.as_str())),
                         onclick,
@@ -427,7 +427,7 @@ impl Component for Config {
 
                     let not_installed = (!self.installed.contains(id)).then(|| {
                         html! {
-                            <sockel::Badge tone={sockel::Tone::Danger}>{phrases.text("config-not-installed")}</sockel::Badge>
+                            <sockel_yew023::Badge tone={sockel_yew023::Tone::Danger}>{phrases.text("config-not-installed")}</sockel_yew023::Badge>
                         }
                     });
 
@@ -438,21 +438,21 @@ impl Component for Config {
                     });
 
                     indexes.push(html! {
-                        <sockel::Card key={id.as_str()} inset={sockel::Inset::Compact}>
-                            <sockel::Cluster justify={sockel::Justify::Between}>
-                                <sockel::Cluster>
-                                    <sockel::Checkbox {checked} disabled={busy || installing} {on_change}>
+                        <sockel_yew023::Card key={id.as_str()} inset={sockel_yew023::Inset::Compact}>
+                            <sockel_yew023::Cluster justify={sockel_yew023::Justify::Between}>
+                                <sockel_yew023::Cluster>
+                                    <sockel_yew023::Checkbox {checked} disabled={busy || installing} {on_change}>
                                         <span class={class::INDEX_ID}>{id.to_owned()}</span>
                                         {spacing()}
                                         <span>{index.description.clone()}</span>
-                                    </sockel::Checkbox>
+                                    </sockel_yew023::Checkbox>
                                     {for updated}
                                     {not_installed}
-                                </sockel::Cluster>
-                                <sockel::RowActions {actions} tips={true} more={help}
+                                </sockel_yew023::Cluster>
+                                <sockel_yew023::RowActions {actions} tips={true} more={help}
                                     more_label={phrases.msg("config-index-actions", &args!(index = id.as_str()))} />
-                            </sockel::Cluster>
-                        </sockel::Card>
+                            </sockel_yew023::Cluster>
+                        </sockel_yew023::Card>
                     });
                 }
             }
@@ -473,15 +473,15 @@ impl Component for Config {
                         });
 
                     html! {
-                        <sockel::Notice tone={sockel::Tone::Danger} action={install_url}>
+                        <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger} action={install_url}>
                             {phrases.text("config-ocr-not-installed")}
-                        </sockel::Notice>
+                        </sockel_yew023::Notice>
                     }
                 });
 
                 html! {
                     <>
-                        <sockel::Checkbox {checked} disabled={busy} {on_change}>{phrases.text("config-ocr-support")}</sockel::Checkbox>
+                        <sockel_yew023::Checkbox {checked} disabled={busy} {on_change}>{phrases.text("config-ocr-support")}</sockel_yew023::Checkbox>
                         {for missing_ocr}
                     </>
                 }
@@ -510,10 +510,10 @@ impl Component for Config {
             let onrebuild = ctx.link().callback(|_| Msg::InstallAll);
 
             html! {
-                <sockel::Cluster justify={sockel::Justify::End}>
-                    <sockel::Button icon={icons::glyph(sockel::Glyph::Plus)} disabled={busy} {onclick}>{phrases.text("config-new-dictionary")}</sockel::Button>
-                    <sockel::Button icon={icons::named(icons::DOWNLOAD)} disabled={busy || self.connection != ws::State::Open} onclick={onrebuild} tip={phrases.text("config-install-all-tip")}>{phrases.text("config-install-all")}</sockel::Button>
-                </sockel::Cluster>
+                <sockel_yew023::Cluster justify={sockel_yew023::Justify::End}>
+                    <sockel_yew023::Button icon={icons::glyph(sockel_yew023::Glyph::Plus)} disabled={busy} {onclick}>{phrases.text("config-new-dictionary")}</sockel_yew023::Button>
+                    <sockel_yew023::Button icon={icons::named(icons::DOWNLOAD)} disabled={busy || self.connection != ws::State::Open} onclick={onrebuild} tip={phrases.text("config-install-all-tip")}>{phrases.text("config-install-all")}</sockel_yew023::Button>
+                </sockel_yew023::Cluster>
             }
         };
 
@@ -528,7 +528,7 @@ impl Component for Config {
 
         let back = (!ctx.props().embed).then(|| {
             html! {
-                <sockel::Button icon={icons::named(icons::BACK)} onclick={ctx.props().onback.reform(|_| ())}>{phrases.text("back")}</sockel::Button>
+                <sockel_yew023::Button icon={icons::named(icons::BACK)} onclick={ctx.props().onback.reform(|_| ())}>{phrases.text("back")}</sockel_yew023::Button>
             }
         });
 
@@ -537,17 +537,17 @@ impl Component for Config {
 
             let it = log.iter().map(|entry| {
                 html! {
-                    <sockel::Cluster gap={sockel::Gap::Tight} nowrap={true} class={class::LOG_ENTRY}>
-                        <sockel::Badge tone={log_level_tone(&entry.level)} solid={true} class={class::LOG_LEVEL}>{&entry.level}</sockel::Badge>
+                    <sockel_yew023::Cluster gap={sockel_yew023::Gap::Tight} nowrap={true} class={class::LOG_ENTRY}>
+                        <sockel_yew023::Badge tone={log_level_tone(&entry.level)} solid={true} class={class::LOG_LEVEL}>{&entry.level}</sockel_yew023::Badge>
                         <span class={class::LOG_TARGET}>{&entry.target}</span>
                         <span>{&entry.text}</span>
-                    </sockel::Cluster>
+                    </sockel_yew023::Cluster>
                 }
             });
 
             html! {
                 <div class={class::LOG}>
-                    <sockel::LogView count={log.len()} label={phrases.text("config-log")}>{for it}</sockel::LogView>
+                    <sockel_yew023::LogView count={log.len()} label={phrases.text("config-log")}>{for it}</sockel_yew023::LogView>
                 </div>
             }
         });
@@ -562,16 +562,16 @@ impl Component for Config {
 
         let error = self.error.iter().chain(&self.load_error).map(|error| {
             html! {
-                <sockel::Notice tone={sockel::Tone::Danger}>{error.describe(phrases)}</sockel::Notice>
+                <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger}>{error.describe(phrases)}</sockel_yew023::Notice>
             }
         });
 
         html! {
-            <sockel::Stack gap={sockel::Gap::Loose}>
-                <sockel::Cluster justify={sockel::Justify::Between}>
+            <sockel_yew023::Stack gap={sockel_yew023::Gap::Loose}>
+                <sockel_yew023::Cluster justify={sockel_yew023::Justify::Between}>
                     {back.unwrap_or_else(|| html!(<span />))}
-                    <sockel::Button variant={sockel::ButtonVariant::Primary} icon={icons::named(icons::SAVE)} {disabled} onclick={onsave}>{phrases.text("save")}</sockel::Button>
-                </sockel::Cluster>
+                    <sockel_yew023::Button variant={sockel_yew023::ButtonVariant::Primary} icon={icons::named(icons::SAVE)} {disabled} onclick={onsave}>{phrases.text("save")}</sockel_yew023::Button>
+                </sockel_yew023::Cluster>
 
                 {pending}
                 {for error}
@@ -579,26 +579,26 @@ impl Component for Config {
                 <c::LanguagePicker />
                 <c::GlossLanguagePicker />
 
-                <sockel::Stack gap={sockel::Gap::Tight}>
+                <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                     <h5>{phrases.text("theme")}</h5>
                     <c::ThemeSwitch />
-                </sockel::Stack>
+                </sockel_yew023::Stack>
 
-                <sockel::Stack gap={sockel::Gap::Tight}>
+                <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                     <h5>{phrases.text("config-dictionaries")}</h5>
                     {dictionaries}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
 
-                <sockel::Stack gap={sockel::Gap::Tight}>
+                <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                     <h5>{phrases.text("config-ocr")}</h5>
                     {for ocr}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
 
-                <sockel::Stack gap={sockel::Gap::Tight}>
+                <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                     <h5>{phrases.text("config-log")}</h5>
                     {log}
-                </sockel::Stack>
-            </sockel::Stack>
+                </sockel_yew023::Stack>
+            </sockel_yew023::Stack>
         }
     }
 }
@@ -626,12 +626,12 @@ impl Config {
     }
 }
 
-fn log_level_tone(level: &str) -> sockel::Tone {
+fn log_level_tone(level: &str) -> sockel_yew023::Tone {
     match level {
-        "info" => sockel::Tone::Accent,
-        "warn" => sockel::Tone::Warning,
-        "error" => sockel::Tone::Danger,
-        _ => sockel::Tone::Neutral,
+        "info" => sockel_yew023::Tone::Accent,
+        "warn" => sockel_yew023::Tone::Warning,
+        "error" => sockel_yew023::Tone::Danger,
+        _ => sockel_yew023::Tone::Neutral,
     }
 }
 

@@ -93,10 +93,10 @@ impl Component for AnalyzeToggle {
         };
 
         html! {
-            <sockel::Stack gap={sockel::Gap::Snug}>
-                <sockel::Cluster gap={sockel::Gap::None} class={classes!(class::ANALYZE_TEXT, ctx.props().compact.then_some(class::COMPACT))}>{for query}</sockel::Cluster>
+            <sockel_yew023::Stack gap={sockel_yew023::Gap::Snug}>
+                <sockel_yew023::Cluster gap={sockel_yew023::Gap::None} class={classes!(class::ANALYZE_TEXT, ctx.props().compact.then_some(class::COMPACT))}>{for query}</sockel_yew023::Cluster>
                 {analyze_hint}
-            </sockel::Stack>
+            </sockel_yew023::Stack>
         }
     }
 }

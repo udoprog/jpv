@@ -26,9 +26,9 @@ pub(super) fn tag(
     onclick: Callback<MouseEvent>,
 ) -> Html {
     html! {
-        <sockel::Pill tone={sockel::Tone::Success} plain=true tip={help.into()} {onclick}>
+        <sockel_yew023::Pill tone={sockel_yew023::Tone::Success} plain=true tip={help.into()} {onclick}>
             {text.into()}
-        </sockel::Pill>
+        </sockel_yew023::Pill>
     }
 }
 
@@ -39,7 +39,7 @@ where
 {
     self::iter(iter, |iter| {
         html! {
-            <sockel::Cluster tag="span" gap={sockel::Gap::Snug} inline={true} class={class::TAGS}>{for iter}</sockel::Cluster>
+            <sockel_yew023::Cluster tag="span" gap={sockel_yew023::Gap::Snug} inline={true} class={class::TAGS}>{for iter}</sockel_yew023::Cluster>
         }
     })
 }
@@ -62,7 +62,7 @@ pub(super) fn copy_text(text: &str) {
 /// A row of words: wraps, with no gap of its own, as the words carry their
 /// own separators.
 pub(super) fn row(children: Html) -> Html {
-    html!(<sockel::Cluster gap={sockel::Gap::None}>{children}</sockel::Cluster>)
+    html!(<sockel_yew023::Cluster gap={sockel_yew023::Gap::None}>{children}</sockel_yew023::Cluster>)
 }
 
 /// Construct a convenient sequence callback which calls the given `builder`

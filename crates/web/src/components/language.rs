@@ -14,7 +14,7 @@ pub(crate) fn LanguagePicker() -> Html {
         .languages()
         .iter()
         .map(|language| {
-            sockel::SelectOption::new(
+            sockel_yew023::SelectOption::new(
                 language.lang(),
                 l10n::language_label(&phrases, language.lang(), language.name()),
             )
@@ -27,9 +27,9 @@ pub(crate) fn LanguagePicker() -> Html {
     };
 
     html! {
-        <sockel::Field id="language" label={html!({phrases.text("language")})}>
-            <sockel::Select<Lang> id="language" {options} value={Some(phrases.lang())} {on_change} />
-        </sockel::Field>
+        <sockel_yew023::Field id="language" label={html!({phrases.text("language")})}>
+            <sockel_yew023::Select<Lang> id="language" {options} value={Some(phrases.lang())} {on_change} />
+        </sockel_yew023::Field>
     }
 }
 
@@ -44,13 +44,13 @@ pub(crate) fn GlossLanguagePicker() -> Html {
 
     let options = l10n::GLOSS_LANGUAGES
         .iter()
-        .map(|&(code, _)| sockel::SelectOption::new(code, gloss_label(&phrases, code)))
+        .map(|&(code, _)| sockel_yew023::SelectOption::new(code, gloss_label(&phrases, code)))
         .collect::<Vec<_>>();
 
     html! {
-        <sockel::Field id="gloss-language" label={html!({phrases.text("gloss-language")})} hint={html!({phrases.text("gloss-language-hint")})}>
-            <sockel::Select<&'static str> id="gloss-language" {options} value={Some(gloss.code)} on_change={gloss.set} />
-        </sockel::Field>
+        <sockel_yew023::Field id="gloss-language" label={html!({phrases.text("gloss-language")})} hint={html!({phrases.text("gloss-language-hint")})}>
+            <sockel_yew023::Select<&'static str> id="gloss-language" {options} value={Some(gloss.code)} on_change={gloss.set} />
+        </sockel_yew023::Field>
     }
 }
 

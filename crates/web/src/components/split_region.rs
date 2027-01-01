@@ -38,7 +38,7 @@ pub(crate) fn SplitRegion(props: &Props) -> Html {
     };
 
     html! {
-        <sockel::SplitView class={class::FILL_REST} at={*at} {on_settle} label={props.label.clone()}
+        <sockel_yew023::SplitView class={class::FILL_REST} at={*at} {on_settle} label={props.label.clone()}
             list={props.list.clone()} detail={props.detail.clone()} empty={props.empty.clone()} />
     }
 }

@@ -2501,8 +2501,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phrasebook"
-version = "0.4.2"
-source = "git+file:///home/me/repo/phrasebook?branch=release-1.0.2#c530cd64f14dcb98ccfbca4989d0f077a843ba18"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e21eadeac752f0b0d522ef47afa33c82f0eaa115a5b60062f0099ce4be3fca9"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -2517,7 +2518,8 @@ dependencies = [
 [[package]]
 name = "phrasebook-core"
 version = "1.0.2"
-source = "git+file:///home/me/repo/phrasebook?branch=release-1.0.2#c530cd64f14dcb98ccfbca4989d0f077a843ba18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ae8d057dbbc7c61b191014f3034286f5f01e4cdbf18c8cd89721f68ba0f8c8c"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -3444,25 +3446,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
 
 [[package]]
-name = "sockel"
-version = "0.26.3"
+name = "sockel-core"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fcd6b623ff213f9b8e83bc8ec52eab7fa5bdae8a486bac08735b9880a4cc42b"
+checksum = "100983222c1fd50d16a048cec583a1f8ac8edb26c5804b68e954a31881d1a537"
 dependencies = [
- "js-sys",
- "sockel-core",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
  "yew",
 ]
 
 [[package]]
-name = "sockel-core"
-version = "0.26.3"
+name = "sockel-style"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c26fce30a29a0469a0bac71c9263a8ad00b6998daf7b03b886b486e3855c554d"
+checksum = "20922afc98503ba44b9d87dc54f21ffbae67bef0377bda99987a5d3df7f02baa"
+
+[[package]]
+name = "sockel-yew023"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f99fff5914c303ffc47f530a94192be8660b7b8422908d369b92ea702d529627"
 dependencies = [
+ "sockel-core",
+ "sockel-style",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "yew",
 ]
 
@@ -4338,7 +4346,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "slab",
- "sockel",
+ "sockel-yew023",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

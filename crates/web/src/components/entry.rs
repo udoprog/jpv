@@ -10,7 +10,7 @@ use phrasebook::yew023::PhrasesContext;
 use phrasebook::{args, Phrases};
 use yew::prelude::*;
 
-use sockel::Gap;
+use sockel_yew023::Gap;
 
 use super::{colon, comma, copy_text, icons, iter, romaji, row, ruby, seq, spacing, tag, tags};
 
@@ -257,10 +257,10 @@ impl Component for Entry {
             english.into_iter().map(|s| self.render_sense(ctx, s)),
             |iter| {
                 html! {
-                    <sockel::Stack gap={Gap::Snug}>
+                    <sockel_yew023::Stack gap={Gap::Snug}>
                         <span class={class::HINT}>{phrases.text("entry-english")}</span>
                         <ol class={classes!(class::LIST_NUMERICAL, class::SECONDARY)}>{for iter}</ol>
-                    </sockel::Stack>
+                    </sockel_yew023::Stack>
                 }
             },
         );
@@ -268,7 +268,7 @@ impl Component for Entry {
         let actions = self.render_actions(phrases, entry);
 
         html! {
-            <sockel::Stack gap={Gap::Tight}>
+            <sockel_yew023::Stack gap={Gap::Tight}>
                 {actions}
                 {for extras}
                 {for reading}
@@ -277,7 +277,7 @@ impl Component for Entry {
                 {for english}
                 {for other_kana}
                 {for other_kanji}
-            </sockel::Stack>
+            </sockel_yew023::Stack>
         }
     }
 }
@@ -341,7 +341,7 @@ impl Entry {
             });
 
             html! {
-                <sockel::MenuItem icon={icons::glyph(sockel::Glyph::Copy)} {disabled} {onclick}>{label}</sockel::MenuItem>
+                <sockel_yew023::MenuItem icon={icons::glyph(sockel_yew023::Glyph::Copy)} {disabled} {onclick}>{label}</sockel_yew023::MenuItem>
             }
         };
 
@@ -356,17 +356,17 @@ impl Entry {
         );
 
         html! {
-            <sockel::Cluster justify={sockel::Justify::End}>
-                <sockel::Menu variant={sockel::ButtonVariant::Quiet} size={sockel::ButtonSize::Small}
-                    label={phrases.text("entry-actions")} tip={phrases.text("entry-actions")} width={sockel::MenuWidth::Wide}>
+            <sockel_yew023::Cluster justify={sockel_yew023::Justify::End}>
+                <sockel_yew023::Menu variant={sockel_yew023::ButtonVariant::Quiet} size={sockel_yew023::ButtonSize::Small}
+                    label={phrases.text("entry-actions")} tip={phrases.text("entry-actions")} width={sockel_yew023::MenuWidth::Wide}>
                     {copy_word}
                     {copy_reading}
-                    <sockel::MenuSeparator />
-                    <sockel::MenuItem icon={icons::named(icons::DATA)} href={format!("/api/entry/{}", entry.sequence)} new_tab={true} {detail}>
+                    <sockel_yew023::MenuSeparator />
+                    <sockel_yew023::MenuItem icon={icons::named(icons::DATA)} href={format!("/api/entry/{}", entry.sequence)} new_tab={true} {detail}>
                         {phrases.text("entry-open-data")}
-                    </sockel::MenuItem>
-                </sockel::Menu>
-            </sockel::Cluster>
+                    </sockel_yew023::MenuItem>
+                </sockel_yew023::Menu>
+            </sockel_yew023::Cluster>
         }
     }
 
@@ -407,17 +407,17 @@ impl Entry {
 
         let examples = iter(
             s.examples.iter().map(|e| self.render_example(ctx, e)),
-            |iter| html!(<sockel::Stack gap={Gap::Snug}>{for iter}</sockel::Stack>),
+            |iter| html!(<sockel_yew023::Stack gap={Gap::Snug}>{for iter}</sockel_yew023::Stack>),
         );
 
         html! {
             <li>
-                <sockel::Stack gap={Gap::Snug}>
+                <sockel_yew023::Stack gap={Gap::Snug}>
                     {for glossary}
                     {for info}
                     {for stag}
                     {for examples}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
             </li>
         }
     }
@@ -510,12 +510,12 @@ fn render_extra(
     let tutorials = render_tutorials(phrases, inflection, filter);
 
     Some(html! {
-        <sockel::Card inset={sockel::Inset::Compact} gap={Gap::Tight} class={class::INFLECTION_NOTICE}>
+        <sockel_yew023::Card inset={sockel_yew023::Inset::Compact} gap={Gap::Tight} class={class::INFLECTION_NOTICE}>
             <div class={class::BLOCK_TITLE}>{phrases.text("entry-inflection")}</div>
-            <sockel::Cluster gap={Gap::Snug}>{for inflection_html}</sockel::Cluster>
+            <sockel_yew023::Cluster gap={Gap::Snug}>{for inflection_html}</sockel_yew023::Cluster>
             {tutorials}
             {for word}
-        </sockel::Card>
+        </sockel_yew023::Card>
     })
 }
 
@@ -543,7 +543,7 @@ fn render_inflection<'a>(
 
         Some(html! {
             <span data-tip={f.title()}>
-                <sockel::ChipToggle on={this.contains(f)} disabled={!exists} {on_toggle}>{f.describe()}</sockel::ChipToggle>
+                <sockel_yew023::ChipToggle on={this.contains(f)} disabled={!exists} {on_toggle}>{f.describe()}</sockel_yew023::ChipToggle>
             </span>
         })
     });
@@ -554,7 +554,7 @@ fn render_inflection<'a>(
 
     let reset = (!filter.is_empty()).then(|| {
         let text = phrases.text("entry-reset");
-        html!(<sockel::Button size={sockel::ButtonSize::Small} variant={sockel::ButtonVariant::Danger} icon={icons::named(icons::RESET)} {onclick}>{text}</sockel::Button>)
+        html!(<sockel_yew023::Button size={sockel_yew023::ButtonSize::Small} variant={sockel_yew023::ButtonVariant::Danger} icon={icons::named(icons::RESET)} {onclick}>{text}</sockel_yew023::Button>)
     });
 
     form.chain(reset)
@@ -589,7 +589,7 @@ fn render_tutorials(phrases: &Phrases, inflection: Inflection, filter: Inflectio
         },
     );
 
-    html!(<sockel::Cluster gap={Gap::None} class={class::TUTORIALS}>{for tutorials}</sockel::Cluster>)
+    html!(<sockel_yew023::Cluster gap={Gap::None} class={class::TUTORIALS}>{for tutorials}</sockel_yew023::Cluster>)
 }
 
 fn render_reading(ctx: &Context<Entry>, reading: &OwnedReadingElement, not_last: bool) -> Html {

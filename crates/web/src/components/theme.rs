@@ -73,14 +73,14 @@ pub(crate) fn ThemeSwitch() -> Html {
     };
 
     let options = vec![
-        sockel::ChoiceOption::new(SYSTEM, phrases.text("theme-system")),
-        sockel::ChoiceOption::new(LIGHT, phrases.text("theme-light")),
-        sockel::ChoiceOption::new(DARK, phrases.text("theme-dark")),
+        sockel_yew023::ChoiceOption::new(SYSTEM, phrases.text("theme-system")),
+        sockel_yew023::ChoiceOption::new(LIGHT, phrases.text("theme-light")),
+        sockel_yew023::ChoiceOption::new(DARK, phrases.text("theme-dark")),
     ];
 
     html! {
-        <sockel::Cluster>
-            <sockel::Choice label={phrases.text("theme")} {options} value={Some((*theme).clone())} {on_change} />
-        </sockel::Cluster>
+        <sockel_yew023::Cluster>
+            <sockel_yew023::Choice label={phrases.text("theme")} {options} value={Some((*theme).clone())} {on_change} />
+        </sockel_yew023::Cluster>
     }
 }

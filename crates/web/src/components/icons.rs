@@ -1,4 +1,4 @@
-//! jpv's action icons, added to sockel's [`sockel::IconSet`] by name and
+//! jpv's action icons, added to sockel's [`sockel_yew023::IconSet`] by name and
 //! drawn like sockel's own glyphs: a 16 unit grid, stroked in
 //! `currentColor`.
 
@@ -25,8 +25,8 @@ fn svg(paths: Html) -> Html {
 }
 
 /// The icon set the root provides.
-pub(crate) fn set() -> sockel::IconSet {
-    sockel::IconSet::default()
+pub(crate) fn set() -> sockel_yew023::IconSet {
+    sockel_yew023::IconSet::default()
         .with_named(
             SETTINGS,
             svg(html! {
@@ -74,10 +74,10 @@ pub(crate) fn set() -> sockel::IconSet {
 
 /// A named jpv icon.
 pub(crate) fn named(name: &'static str) -> Html {
-    html!(<sockel::Icon name={AttrValue::Static(name)} />)
+    html!(<sockel_yew023::Icon name={AttrValue::Static(name)} />)
 }
 
 /// One of sockel's own glyphs.
-pub(crate) fn glyph(glyph: sockel::Glyph) -> Html {
-    html!(<sockel::Icon {glyph} />)
+pub(crate) fn glyph(glyph: sockel_yew023::Glyph) -> Html {
+    html!(<sockel_yew023::Icon {glyph} />)
 }

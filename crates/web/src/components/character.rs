@@ -77,12 +77,12 @@ impl Component for Character {
         let onclick = ctx.props().onclick.reform(|_| ());
 
         html! {
-            <sockel::Stack gap={sockel::Gap::Tight}>
+            <sockel_yew023::Stack gap={sockel_yew023::Gap::Tight}>
                 <div class={classes!(class::LITERAL, class::TEXT)}><a {onclick}>{c.literal.clone()}</a></div>
                 {for meanings}
                 {for onyomi}
                 {for kunyomi}
-            </sockel::Stack>
+            </sockel_yew023::Stack>
         }
     }
 }

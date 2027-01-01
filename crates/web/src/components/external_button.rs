@@ -8,9 +8,9 @@ pub(crate) struct Props {
     #[prop_or_default]
     pub(crate) title: Option<AttrValue>,
     #[prop_or_default]
-    pub(crate) variant: sockel::ButtonVariant,
+    pub(crate) variant: sockel_yew023::ButtonVariant,
     #[prop_or_default]
-    pub(crate) size: sockel::ButtonSize,
+    pub(crate) size: sockel_yew023::ButtonSize,
     #[prop_or_default]
     pub(crate) class: Classes,
     #[prop_or_default]
@@ -42,9 +42,9 @@ pub(crate) fn ExternalButton(props: &Props) -> Html {
     });
 
     html! {
-        <sockel::Button variant={props.variant} size={props.size} class={props.class.clone()} tip={props.title.clone()}
+        <sockel_yew023::Button variant={props.variant} size={props.size} class={props.class.clone()} tip={props.title.clone()}
             icon={props.icon.clone()} label={props.label.clone()} disabled={props.href.is_none()} {onclick}>
             {props.children.clone()}
-        </sockel::Button>
+        </sockel_yew023::Button>
     }
 }

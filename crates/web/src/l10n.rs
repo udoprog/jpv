@@ -21,7 +21,7 @@ pub(crate) static L10N: Catalog = Catalog::new(
 );
 
 /// sockel's messages, after jpv's own so its `sockel-*` messages win.
-pub(crate) static SOCKEL: Catalog = phrasebook::sockel026::catalog!(sockel::l10n::SOURCES);
+pub(crate) static SOCKEL: Catalog = phrasebook::sockel::catalog!(sockel_yew023::l10n::SOURCES);
 
 /// The languages the UI ships, each named in itself, in picker order.
 const LANGUAGES: &[(Lang, &str)] = &[(Lang::EN_US, "English"), (JA, "日本語")];
@@ -177,7 +177,7 @@ mod tests {
     fn sockel_translated() {
         for &(lang, _) in LANGUAGES {
             let missing =
-                phrasebook::sockel026::missing(lang, sockel::l10n::ids(), &[&L10N, &SOCKEL]);
+                phrasebook::sockel::missing(lang, sockel_yew023::l10n::ids(), &[&L10N, &SOCKEL]);
             assert!(missing.is_empty(), "{lang} lacks sockel's {missing:?}");
         }
     }

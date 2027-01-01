@@ -32,7 +32,7 @@ use crate::l10n::{self, GlossLang};
 use crate::query::{Input, Mode, Query, Tab};
 use crate::ws;
 
-use sockel::Gap;
+use sockel_yew023::Gap;
 
 use super::{comma, icons, seq, spacing};
 
@@ -540,11 +540,11 @@ impl Component for Prompt {
 
         let translation = self.query.translation.as_ref().map(|text| {
             html! {
-                <sockel::Cluster gap={Gap::None}>
+                <sockel_yew023::Cluster gap={Gap::None}>
                     <span class={class::TRANSLATION_TITLE}>{l10n.text("translation")}</span>
                     {spacing()}
                     <span>{text}</span>
-                </sockel::Cluster>
+                </sockel_yew023::Cluster>
             }
         });
 
@@ -585,11 +585,11 @@ impl Component for Prompt {
             });
 
             html! {
-                <sockel::Stack gap={Gap::Loose}>
+                <sockel_yew023::Stack gap={Gap::Loose}>
                     {header}
                     {for phrases}
                     {for more}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
             }
         });
 
@@ -619,11 +619,11 @@ impl Component for Prompt {
             let header = (!self.query.embed).then(|| html!(<h4>{l10n.text("names")}</h4>));
 
             html! {
-                <sockel::Stack gap={Gap::Loose}>
+                <sockel_yew023::Stack gap={Gap::Loose}>
                     {header}
-                    <sockel::Cluster gap={Gap::Tight}>{for names}</sockel::Cluster>
+                    <sockel_yew023::Cluster gap={Gap::Tight}>{for names}</sockel_yew023::Cluster>
                     {for more}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
             }
         });
 
@@ -662,11 +662,11 @@ impl Component for Prompt {
             });
 
             html! {
-                <sockel::Stack gap={Gap::Loose}>
+                <sockel_yew023::Stack gap={Gap::Loose}>
                     {header}
                     {for iter}
                     {for more}
-                </sockel::Stack>
+                </sockel_yew023::Stack>
             }
         });
 
@@ -682,14 +682,14 @@ impl Component for Prompt {
 
         let problem = if self.connection == ws::State::Closed {
             Some(html! {
-                <sockel::Notice tone={sockel::Tone::Warning}>{l10n.text("disconnected")}</sockel::Notice>
+                <sockel_yew023::Notice tone={sockel_yew023::Tone::Warning}>{l10n.text("disconnected")}</sockel_yew023::Notice>
             })
         } else {
             self.search_error.as_ref().map(|error| {
                 html! {
-                    <sockel::Notice tone={sockel::Tone::Danger}>
+                    <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger}>
                         {l10n.msg("search-failed", &args!(error = error.describe(l10n)))}
-                    </sockel::Notice>
+                    </sockel_yew023::Notice>
                 }
             })
         };
@@ -707,14 +707,14 @@ impl Component for Prompt {
             let onclick = ctx.link().callback(|_| Msg::Tab(Tab::Settings));
 
             let action =
-                html!(<sockel::Button icon={icons::named(icons::SETTINGS)} {onclick}>{l10n.text("fix-in-settings")}</sockel::Button>);
+                html!(<sockel_yew023::Button icon={icons::named(icons::SETTINGS)} {onclick}>{l10n.text("fix-in-settings")}</sockel_yew023::Button>);
 
             html! {
-                <sockel::Notice tone={sockel::Tone::Danger} {action}>
+                <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger} {action}>
                     <span>{l10n.text("missing-dictionaries")}</span>
                     {spacing()}
                     <span>{for missing}</span>
-                </sockel::Notice>
+                </sockel_yew023::Notice>
             }
         });
 
@@ -736,16 +736,16 @@ impl Component for Prompt {
                 });
 
             let action = html! {
-                <sockel::Cluster>
+                <sockel_yew023::Cluster>
                     {for install_url}
-                    <sockel::Button icon={icons::named(icons::SETTINGS)} {onclick}>{l10n.text("disable-ocr")}</sockel::Button>
-                </sockel::Cluster>
+                    <sockel_yew023::Button icon={icons::named(icons::SETTINGS)} {onclick}>{l10n.text("disable-ocr")}</sockel_yew023::Button>
+                </sockel_yew023::Cluster>
             };
 
             html! {
-                <sockel::Notice tone={sockel::Tone::Danger} {action}>
+                <sockel_yew023::Notice tone={sockel_yew023::Tone::Danger} {action}>
                     {l10n.text("ocr-missing")}
-                </sockel::Notice>
+                </sockel_yew023::Notice>
             }
         });
 
@@ -753,19 +753,19 @@ impl Component for Prompt {
             let onclick = ctx.link().callback(|_| Msg::Tab(Tab::Phrases));
 
             let search = html! {
-                <sockel::Button variant={sockel::ButtonVariant::Quiet} size={sockel::ButtonSize::Small} icon={icons::glyph(sockel::Glyph::Search)} label={l10n.text("search")} tip={l10n.text("search")} {onclick} />
+                <sockel_yew023::Button variant={sockel_yew023::ButtonVariant::Quiet} size={sockel_yew023::ButtonSize::Small} icon={icons::glyph(sockel_yew023::Glyph::Search)} label={l10n.text("search")} tip={l10n.text("search")} {onclick} />
             };
 
             let onclick = ctx.link().callback(|_| Msg::Tab(Tab::Settings));
 
             let config = html! {
-                <sockel::Button variant={sockel::ButtonVariant::Quiet} size={sockel::ButtonSize::Small} icon={icons::named(icons::SETTINGS)} label={l10n.text("configure")} tip={l10n.text("configure")} {onclick} />
+                <sockel_yew023::Button variant={sockel_yew023::ButtonVariant::Quiet} size={sockel_yew023::ButtonSize::Small} icon={icons::named(icons::SETTINGS)} label={l10n.text("configure")} tip={l10n.text("configure")} {onclick} />
             };
 
             let maximize = if self.query.embed {
                 self.query.to_href(true).map(|href| {
                     html! {
-                        <c::ExternalButton variant={sockel::ButtonVariant::Quiet} size={sockel::ButtonSize::Small} href={AttrValue::from(href)} target="_window" icon={icons::named(icons::WINDOW)} label={l10n.text("open-window")} title={l10n.text("open-window")} />
+                        <c::ExternalButton variant={sockel_yew023::ButtonVariant::Quiet} size={sockel_yew023::ButtonSize::Small} href={AttrValue::from(href)} target="_window" icon={icons::named(icons::WINDOW)} label={l10n.text("open-window")} title={l10n.text("open-window")} />
                     }
                 })
             } else {
@@ -782,11 +782,11 @@ impl Component for Prompt {
             };
 
             let end = html! {
-                <sockel::Toolbar label={l10n.text("window")}>
+                <sockel_yew023::Toolbar label={l10n.text("window")}>
                     {search}
                     {config}
                     {maximize}
-                </sockel::Toolbar>
+                </sockel_yew023::Toolbar>
             };
 
             (start, end)
@@ -795,7 +795,7 @@ impl Component for Prompt {
         let page = if self.query.embed {
             let tab = |value: &'static str, title: &str, len: usize| {
                 let label = l10n.msg("tab-count", &args!(title = title, count = len));
-                let mut item = sockel::TabItem::new(value, label);
+                let mut item = sockel_yew023::TabItem::new(value, label);
                 item.disabled = len == 0;
                 item
             };
@@ -808,13 +808,16 @@ impl Component for Prompt {
 
             match &self.query.tab {
                 Tab::KanjiDetails(kanji) => {
-                    tabs.push(sockel::TabItem::new(
+                    tabs.push(sockel_yew023::TabItem::new(
                         TAB_OTHER,
                         l10n.msg("tab-kanji-details", &args!(kanji = &**kanji)),
                     ));
                 }
                 Tab::Settings => {
-                    tabs.push(sockel::TabItem::new(TAB_OTHER, l10n.text("tab-settings")));
+                    tabs.push(sockel_yew023::TabItem::new(
+                        TAB_OTHER,
+                        l10n.text("tab-settings"),
+                    ));
                 }
                 _ => {}
             }
@@ -862,7 +865,7 @@ impl Component for Prompt {
                 <>
                     {analyze}
                     {for translation}
-                    <sockel::Tabs {tabs} value={AttrValue::Static(value)} {on_change} label={l10n.text("results")} />
+                    <sockel_yew023::Tabs {tabs} value={AttrValue::Static(value)} {on_change} label={l10n.text("results")} />
                     {content}
                 </>
             }
@@ -900,25 +903,26 @@ impl Component for Prompt {
                         let on_pick = ctx.link().callback(move |()| Msg::Mode(mode));
 
                         html! {
-                            <sockel::MenuRadio checked={self.query.mode == mode} {on_pick} detail={detail}>{title}</sockel::MenuRadio>
+                            <sockel_yew023::MenuRadio checked={self.query.mode == mode} {on_pick} detail={detail}>{title}</sockel_yew023::MenuRadio>
                         }
                     });
 
-                    let mut group = sockel::group_classes(&[false, false, false]).into_iter();
+                    let mut group =
+                        sockel_yew023::group_classes(&[false, false, false]).into_iter();
 
                     let prompt = html! {
                         <>
-                            <sockel::InputGroup>
-                                <sockel::TextInput value={self.query.text.clone()} on_input={ctx.link().callback(Msg::Change)}
+                            <sockel_yew023::InputGroup>
+                                <sockel_yew023::TextInput value={self.query.text.clone()} on_input={ctx.link().callback(Msg::Change)}
                                     label={l10n.text("search")} autofocus={true} class={group.next().unwrap_or_default()} />
-                                <sockel::Menu text={html!({title})} tip={description} label={l10n.text("mode")}
-                                    opener_class={classes!(group.next(), class::PROMPT_MODE)} width={sockel::MenuWidth::Wider}>
+                                <sockel_yew023::Menu text={html!({title})} tip={description} label={l10n.text("mode")}
+                                    opener_class={classes!(group.next(), class::PROMPT_MODE)} width={sockel_yew023::MenuWidth::Wider}>
                                     {for modes}
-                                </sockel::Menu>
-                                <sockel::Button icon={icons::named(icons::CLIPBOARD)} label={l10n.text("capture-clipboard")}
+                                </sockel_yew023::Menu>
+                                <sockel_yew023::Button icon={icons::named(icons::CLIPBOARD)} label={l10n.text("capture-clipboard")}
                                     tip={l10n.text("capture-clipboard")} pressed={self.query.capture_clipboard}
                                     onclick={oncaptureclipboard} class={group.next().unwrap_or_default()} />
-                            </sockel::InputGroup>
+                            </sockel_yew023::InputGroup>
                         </>
                     };
 
@@ -945,18 +949,18 @@ impl Component for Prompt {
                         .map(|kanjis| html!(<div class={class::NARROW_ONLY}>{kanjis}</div>));
 
                     let list = html! {
-                        <sockel::Stack gap={Gap::Wide} class={class::INSET}>
+                        <sockel_yew023::Stack gap={Gap::Wide} class={class::INSET}>
                             {phrases}
                             {names}
                             {narrow_kanjis}
-                            <sockel::Stack gap={Gap::Tight} class={class::COPYRIGHT}>{copyright(l10n)}</sockel::Stack>
-                        </sockel::Stack>
+                            <sockel_yew023::Stack gap={Gap::Tight} class={class::COPYRIGHT}>{copyright(l10n)}</sockel_yew023::Stack>
+                        </sockel_yew023::Stack>
                     };
 
                     let empty = html!(<div class={class::INSET}>{kanjis}</div>);
 
                     let head = html! {
-                        <sockel::Stack gap={Gap::Loose} class={class::INSET}>
+                        <sockel_yew023::Stack gap={Gap::Loose} class={class::INSET}>
                             {problem}
                             {missing}
                             {missing_ocr}
@@ -964,34 +968,34 @@ impl Component for Prompt {
                             {prompt}
                             {analyze}
                             {for translation}
-                        </sockel::Stack>
+                        </sockel_yew023::Stack>
                     };
 
                     return html! {
-                        <sockel::AppShell start={window_start} end={window_end}>
+                        <sockel_yew023::AppShell start={window_start} end={window_end}>
                             <div class={class::FILL}>
                                 {head}
                                 <c::SplitRegion name="results" {list} {detail} {empty} label={l10n.text("resize-results")} />
                             </div>
-                        </sockel::AppShell>
+                        </sockel_yew023::AppShell>
                     };
                 }
             }
         };
 
-        let class = classes!(sockel::class::WORKSPACE_PAGE, class::INSET);
+        let class = classes!(sockel_yew023::class::WORKSPACE_PAGE, class::INSET);
 
         html! {
-            <sockel::AppShell start={window_start} end={window_end}>
-                <sockel::Stack gap={Gap::Loose} {class}>
+            <sockel_yew023::AppShell start={window_start} end={window_end}>
+                <sockel_yew023::Stack gap={Gap::Loose} {class}>
                     {problem}
                     {missing}
                     {missing_ocr}
                     {tasks}
                     {page}
-                    <sockel::Stack gap={Gap::Tight} class={class::COPYRIGHT}>{copyright(l10n)}</sockel::Stack>
-                </sockel::Stack>
-            </sockel::AppShell>
+                    <sockel_yew023::Stack gap={Gap::Tight} class={class::COPYRIGHT}>{copyright(l10n)}</sockel_yew023::Stack>
+                </sockel_yew023::Stack>
+            </sockel_yew023::AppShell>
         }
     }
 }
@@ -1023,18 +1027,18 @@ fn show_more(
 ) -> Html {
     let rest = match onclick {
         Some(onclick) => html! {
-            <sockel::Cluster>
-                <sockel::Button icon={icons::glyph(sockel::Glyph::ChevronDown)} {onclick}>{l10n.text("show-more")}</sockel::Button>
-            </sockel::Cluster>
+            <sockel_yew023::Cluster>
+                <sockel_yew023::Button icon={icons::glyph(sockel_yew023::Glyph::ChevronDown)} {onclick}>{l10n.text("show-more")}</sockel_yew023::Button>
+            </sockel_yew023::Cluster>
         },
         None => html!(<div>{l10n.text("narrow-search")}</div>),
     };
 
     html! {
-        <sockel::Stack gap={Gap::Tight}>
+        <sockel_yew023::Stack gap={Gap::Tight}>
             <div>{showing.into()}</div>
             {rest}
-        </sockel::Stack>
+        </sockel_yew023::Stack>
     }
 }
 
