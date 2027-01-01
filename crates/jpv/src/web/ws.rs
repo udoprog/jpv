@@ -229,7 +229,7 @@ impl Server {
     async fn flush(&mut self) -> Result<()> {
         const MAX_CAPACITY: usize = 1048576;
         self.socket
-            .send(Message::Binary(self.output.as_slice().to_vec().into()))
+            .send(Message::Binary(self.output.to_vec().into()))
             .await
             .context(super::Message::Sending)?;
         self.output.clear();
