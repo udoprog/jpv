@@ -878,12 +878,19 @@ impl Component for Prompt {
                         move |_| Msg::CaptureClipboard(!capture_clipboard)
                     });
 
-                    let mode_label = |mode: Mode| match mode {
-                        Mode::Unfiltered => {
-                            (l10n.text("mode-default"), l10n.text("mode-default-tip"))
+                    let mode_label = |mode: Mode| -> (AttrValue, AttrValue) {
+                        match mode {
+                            Mode::Unfiltered => (
+                                l10n.text("mode-default").into(),
+                                l10n.text("mode-default-tip").into(),
+                            ),
+                            Mode::Hiragana => {
+                                ("ひらがな".into(), l10n.text("mode-hiragana-tip").into())
+                            }
+                            Mode::Katakana => {
+                                ("カタカナ".into(), l10n.text("mode-katakana-tip").into())
+                            }
                         }
-                        Mode::Hiragana => ("ひらがな".into(), l10n.text("mode-hiragana-tip")),
-                        Mode::Katakana => ("カタカナ".into(), l10n.text("mode-katakana-tip")),
                     };
 
                     let (title, description) = mode_label(self.query.mode);

@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use phrasebook::yew023::use_phrases;
 use phrasebook::{Lang, Phrases};
 use yew::prelude::*;
@@ -57,8 +55,8 @@ pub(crate) fn GlossLanguagePicker() -> Html {
 }
 
 /// A gloss language's name in the UI's language.
-fn gloss_label(phrases: &Phrases, code: &str) -> Rc<str> {
-    match code {
+fn gloss_label(phrases: &Phrases, code: &str) -> AttrValue {
+    let text = match code {
         "dut" => phrases.text("gloss-language-dut"),
         "fre" => phrases.text("gloss-language-fre"),
         "ger" => phrases.text("gloss-language-ger"),
@@ -68,5 +66,7 @@ fn gloss_label(phrases: &Phrases, code: &str) -> Rc<str> {
         "spa" => phrases.text("gloss-language-spa"),
         "swe" => phrases.text("gloss-language-swe"),
         _ => phrases.text("gloss-language-eng"),
-    }
+    };
+
+    AttrValue::from(text)
 }

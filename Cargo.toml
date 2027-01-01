@@ -9,3 +9,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[patch.crates-io]
+phrasebook = { git = "file:///home/me/repo/phrasebook", branch = "release-1.0.2" }
+phrasebook-core = { git = "file:///home/me/repo/phrasebook", branch = "release-1.0.2" }

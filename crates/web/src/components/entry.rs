@@ -332,7 +332,7 @@ impl Entry {
 
         let reading = entry.reading_elements.first().map(|r| r.text.clone());
 
-        let copy = |text: Option<String>, label: std::rc::Rc<str>| {
+        let copy = |text: Option<String>, label: AttrValue| {
             let disabled = text.is_none();
             let onclick = Callback::from(move |_: MouseEvent| {
                 if let Some(text) = &text {
@@ -345,8 +345,11 @@ impl Entry {
             }
         };
 
-        let copy_word = copy(word.or_else(|| reading.clone()), phrases.text("entry-copy"));
-        let copy_reading = copy(reading, phrases.text("entry-copy-reading"));
+        let copy_word = copy(
+            word.or_else(|| reading.clone()),
+            phrases.text("entry-copy").into(),
+        );
+        let copy_reading = copy(reading, phrases.text("entry-copy-reading").into());
         let detail = phrases.msg(
             "entry-open-data-detail",
             &args!(sequence = entry.sequence.to_string()),
